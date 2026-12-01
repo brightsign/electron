@@ -58,7 +58,11 @@ jobs:
           mode: start
           github-app-private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
           github-app-id: 287690
-          ec2-image-id: ami-03ef485cd0435b388
+          # electron-ubuntu-22-git-2-55-gp3: ami-03ef485cd0435b388 re-registered
+          # from the same snapshot with a 200 GB gp3 root volume (16000 IOPS,
+          # 1000 MiB/s). The gp2 150 GB volume capped writes at 128 MiB/s,
+          # which throttled the git-cache restore and gclient sync.
+          ec2-image-id: ami-02db3ba486e8c3938
           ec2-instance-type: ${{ inputs.instance_type }}
           subnet-id: ${{ env.VPC_SUBNET_ID }}
           security-group-id: ${{ env.VPC_SG_ID }}
