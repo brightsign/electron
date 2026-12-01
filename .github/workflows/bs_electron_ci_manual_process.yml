@@ -20,6 +20,7 @@ on:
         - c6a.2xlarge
         - c6a.4xlarge
         - c6a.8xlarge
+        - m8a.8xlarge
 
       leave_ec2_instance_running:
         description: 'Leave EC2 instance running after use'
