@@ -7,6 +7,9 @@ inputs:
   filename:
     description: 'Filename to write types to'
     required: true
+  base-clone-url:
+    description: 'Clone URL for the base repository'
+    required: true
 runs:
   using: "composite"
   steps:
@@ -15,11 +18,12 @@ runs:
     env:
       SHA_FILE: ${{ inputs.sha-file }}
       FILENAME: ${{ inputs.filename }}
+      BASE_CLONE_URL: ${{ inputs.base-clone-url }}
     run: |
       export ELECTRON_DIR=$(pwd)
       if [ "$SHA_FILE" == ".dig-old" ]; then
         cd /tmp
-        git clone https://github.com/electron/electron.git
+        git clone "$BASE_CLONE_URL"
         cd electron
       fi
       git checkout $(cat "$ELECTRON_DIR/$SHA_FILE")

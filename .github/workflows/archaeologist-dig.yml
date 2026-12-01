@@ -24,18 +24,20 @@ jobs:
       - name: Setting Up Dig Site
         env:
           CLONE_URL: ${{ github.event.pull_request.head.repo.clone_url }}
+          BASE_CLONE_URL: ${{ github.event.pull_request.base.repo.clone_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           echo "remote: $CLONE_URL"
           echo "sha $HEAD_SHA"
           echo "base ref $BASE_REF"
-          git clone https://github.com/electron/electron.git electron
+          git clone "$BASE_CLONE_URL" electron
           cd electron
           mkdir -p artifacts
           git remote add fork "$CLONE_URL" && git fetch fork
+          git remote add base "$BASE_CLONE_URL" && git fetch base
           git checkout "$HEAD_SHA"
-          git merge-base "origin/$BASE_REF" HEAD > .dig-old
+          git merge-base "base/$BASE_REF" HEAD > .dig-old
           echo "$HEAD_SHA" > .dig-new
           cp .dig-old artifacts
 
@@ -44,11 +46,13 @@ jobs:
         with:
           sha-file: .dig-new
           filename: electron.new.d.ts
+          base-clone-url: ${{ github.event.pull_request.base.repo.clone_url }}
       - name: Generating Types for SHA in .dig-old
         uses: ./.github/actions/generate-types
         with:
           sha-file: .dig-old
           filename: electron.old.d.ts
+          base-clone-url: ${{ github.event.pull_request.base.repo.clone_url }}
       - name: Upload artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 #v7.0.2
         with:
