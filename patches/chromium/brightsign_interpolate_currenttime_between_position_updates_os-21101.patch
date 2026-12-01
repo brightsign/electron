@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andy Saul <asaul@brightsign.biz>
+Date: Mon, 30 Nov 2026 16:20:00 +0000
+Subject: fix: Interpolate BrightSign video currentTime between position
+ updates OS-21101
+
+The video player reports the playback position every 200 ms and
+CurrentTime() returned the last report. currentTime moved in 200 ms
+steps, and Blink holds the value read at pause() as the paused time, so
+after a pause currentTime was 0-200 ms behind the frame shown.
+
+Advance the last reported position by the time since it arrived with
+media::TimeDeltaInterpolator, as the Chromium media player does. Only
+do this while playing at a positive rate once the reports show playback
+is moving, and never by more than 300 ms in case playback has stalled.
+Pause() keeps the interpolated time. A report that lands slightly
+behind the time already returned is held rather than stepping
+currentTime back.
+
+diff --git a/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.cc b/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.cc
+--- a/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.cc
++++ b/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.cc
+@@ -3,10 +3,15 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.h"
++
++#include <algorithm>
++#include <cmath>
++
+ #include "base/functional/bind.h"
+ #include "base/command_line.h"
+ #include "base/task/bind_post_task.h"
+ #include "base/task/thread_pool.h"
++#include "base/time/default_tick_clock.h"
+ #include "base/time/time.h"
+ #include "cc/layers/video_layer.h"
+ #include "media/base/media_switches.h"
+@@ -35,6 +40,10 @@
+ }
+ 
+ namespace {
++// Never run further ahead of the last position update than this, in case
++// playback has stalled. Position updates arrive every 200 ms.
++constexpr base::TimeDelta kMaxInterpolation = base::Milliseconds(300);
++
+ std::vector<std::map<std::string, std::string>> convertStringMapVector(const StringMapVector &stringMapVector)
+ {
+     std::vector<std::map<std::string, std::string>> videoTracks;
+@@ -183,6 +192,7 @@
+       highest_ready_state_(WebMediaPlayer::kReadyStateHaveNothing),
+       duration_(std::numeric_limits<double>::quiet_NaN()),
+       current_time_(0.0),
++      interpolator_(base::DefaultTickClock::GetInstance()),
+       latest_time_buffered_(0.0),
+       ended_(false),
+       playing_(false),
+@@ -214,6 +224,8 @@
+ 
+   weak_this_ = weak_factory_.GetWeakPtr();
+ 
++  interpolator_.SetPlaybackRate(1.0);
++
+   delegate_id_ = delegate_->AddObserver(this);
+   delegate_->SetIdle(delegate_id_, true);
+ 
+@@ -434,6 +446,8 @@
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
+ 
+   current_time_ = 0.0;
++  StopInterpolating();
++  max_reported_time_ = 0.0;
+   latest_time_buffered_ = 0.0;
+   playing_ = false;
+   ended_ = false;
+@@ -576,11 +590,16 @@
+   delegate_->SetIdle(delegate_id_, false);
+   vid_player_play(vid_player_);
+   playing_ = true;
++  // Don't interpolate until the position updates show that playback has resumed.
++  StopInterpolating();
+ }
+ 
+ void WebMediaPlayerBrightsign::Pause() {
+   VLOG(1) << __func__;
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
++  // Hold the position that Blink has just read as the paused time.
++  current_time_ = InterpolatedCurrentTime();
++  StopInterpolating();
+   vid_player_pause(vid_player_);
+   playing_ = false;
+ }
+@@ -600,12 +619,14 @@
+ 
+   ended_ = false;
+   seeking_ = true;
++  StopInterpolating();
+ }
+ 
+ void WebMediaPlayerBrightsign::SetRate(double rate) {
+   VLOG(1) << __func__;
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
+   vid_player_set_rate(vid_player_, rate);
++  interpolator_.SetPlaybackRate(std::max(rate, 0.0));
+ }
+ 
+ void WebMediaPlayerBrightsign::SetVolume(double vol) {
+@@ -711,7 +732,38 @@
+ double WebMediaPlayerBrightsign::CurrentTime() const {
+   VLOG(1) << __func__;
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
+-  return current_time_;
++  return InterpolatedCurrentTime();
++}
++
++double WebMediaPlayerBrightsign::InterpolatedCurrentTime() const {
++  double time = interpolator_.interpolating()
++                    ? interpolator_.GetInterpolatedTime().InSecondsF()
++                    : current_time_;
++
++  // A position update can land slightly behind the time already reported.
++  // Hold that time rather than step back, unless the position has jumped.
++  if (playing_ && !seeking_ && time < max_reported_time_ &&
++      max_reported_time_ - time < kMaxInterpolation.InSecondsF()) {
++    time = max_reported_time_;
++  }
++  max_reported_time_ = time;
++  return time;
++}
++
++void WebMediaPlayerBrightsign::SetInterpolationBounds(double time) {
++  double upper_bound = time + kMaxInterpolation.InSecondsF();
++  if (std::isfinite(duration_))
++    upper_bound = std::min(upper_bound, duration_);
++  if (demuxer_)
++    upper_bound = std::min(upper_bound, latest_time_buffered_);
++  interpolator_.SetBounds(base::Seconds(time),
++                          base::Seconds(std::max(upper_bound, time)),
++                          base::TimeTicks::Now());
++}
++
++void WebMediaPlayerBrightsign::StopInterpolating() {
++  if (interpolator_.interpolating())
++    interpolator_.StopInterpolating();
+ }
+ 
+ bool WebMediaPlayerBrightsign::IsEnded() const {
+@@ -1247,6 +1299,7 @@
+ 
+   ended_ = true;
+   playing_ = false;
++  StopInterpolating();
+   if (current_time_ != duration_) {
+     if (duration_ == std::numeric_limits<double>::infinity()) {
+       duration_ = current_time_;
+@@ -1361,6 +1414,10 @@
+ 
+   seeking_ = false;
+   PlaybackPositionUpdatedCallback(current_time, decode_stats_);
++  // The jump to the seek position is not playback progress, and the time
++  // reported before the seek must not hold the new position back.
++  StopInterpolating();
++  max_reported_time_ = current_time_;
+ 
+   // Blink expects a TimeChanged() notification in response to every seek.
+   // Send one if the normal playback position update did not change the time.
+@@ -1422,6 +1479,15 @@
+     }
+   }
+ 
++  // Interpolate from this update once the updates show that playback is
++  // moving.
++  SetInterpolationBounds(current_time_d);
++  if (current_time_d > current_time_ && playing_ && !seeking_ && !ended_) {
++    if (!interpolator_.interpolating())
++      interpolator_.StartInterpolating();
++  } else {
++    StopInterpolating();
++  }
+   if (current_time_ != current_time_d) {
+     current_time_ = current_time_d;
+     client_->TimeChanged();
+@@ -1447,6 +1513,8 @@
+   ended_ = false;
+   seeking_ = false;
+   current_time_ = 0.0;
++  StopInterpolating();
++  max_reported_time_ = 0.0;
+   latest_time_buffered_ = 0.0;
+   client_->TimeChanged();
+   duration_ = std::numeric_limits<double>::quiet_NaN();
+diff --git a/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.h b/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.h
+--- a/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.h
++++ b/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.h
+@@ -16,6 +16,7 @@
+ #include "components/viz/common/gpu/raster_context_provider.h"
+ #include "media/base/demuxer.h"
+ #include "media/base/demuxer_stream.h"
++#include "media/base/time_delta_interpolator.h"
+ #include "media/filters/chunk_demuxer.h"
+ #include "media/renderers/video_overlay_factory.h"
+ #include "third_party/blink/public/platform/media/video_frame_compositor.h"
+@@ -196,6 +197,11 @@
+   base::TimeDelta GetPreferredRenderInterval() override;
+   void OnContextLost() override;
+ 
++  // current_time_ advanced by the time since the last position update.
++  double InterpolatedCurrentTime() const;
++  void SetInterpolationBounds(double time);
++  void StopInterpolating();
++
+   // cc::VideoFrameProvider helper
+   void DidReceiveFrame();
+   void SetCurrentFrame(scoped_refptr<media::VideoFrame>& frame);
+@@ -282,6 +288,10 @@
+   gfx::Size natural_size_;
+   double duration_;
+   double current_time_;
++  // The video player only reports the position every 200 ms, so interpolate
++  // between updates while playing, as the Chromium media player does.
++  mutable media::TimeDeltaInterpolator interpolator_;
++  mutable double max_reported_time_ = 0.0;
+   double latest_time_buffered_;
+   bool ended_;
+   bool playing_;
