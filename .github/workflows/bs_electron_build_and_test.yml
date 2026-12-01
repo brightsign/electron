@@ -120,12 +120,6 @@ jobs:
         echo 'OUTPUT_FOLDER=out/Testing' >> $GITHUB_ENV
         echo 'GN_IMPORT=//electron/build/args/testing.gn' >> $GITHUB_ENV
         echo 'SCCACHE_BUCKET=${{ env.SCCACHE_TEST_BUILD_BUCKET_NAME }}' >> $GITHUB_ENV
-        # sccache cannot cache compiles that use Clang header modules
-        # (-fmodules) or the -Xclang -falloc-token-mode flag added by
-        # use_alloc_token. Both are on by default since Chromium ~160 and made
-        # every compile non-cacheable. AllocToken is allocator hardening that
-        # the specs do not depend on, so test builds drop both.
-        echo 'EXTRA_GN_ARGS=use_clang_modules=false use_alloc_token=false' >> $GITHUB_ENV
 
     - name: Setup build type Release
       if: inputs.build_type == 'release'
@@ -137,11 +131,6 @@ jobs:
         echo 'RELEASE_SRC_FOLDER=${{ env.ELECTRON_VERSION }}' >> $GITHUB_ENV
         echo 'RELEASE_DST_FOLDER=${{ env.ELECTRON_VERSION }}' >> $GITHUB_ENV
         echo 'SCCACHE_BUCKET=${{ env.SCCACHE_RELEASE_BUILD_BUCKET_NAME }}' >> $GITHUB_ENV
-        # Disable Clang header modules so sccache can cache compiles. Keep the
-        # AllocToken hardening in release builds; the compiles it touches
-        # (about 30%) stay non-cacheable until sccache understands
-        # -Xclang -falloc-token-mode.
-        echo 'EXTRA_GN_ARGS=use_clang_modules=false' >> $GITHUB_ENV
 
     - name: Display sccache config
       run: |
@@ -223,7 +212,14 @@ jobs:
         # build/config/siso/.sisoenv, which makes use_siso default to true in
         # a fresh out dir. We drive the build with plain ninja and sccache as
         # cc_wrapper, so pin siso off.
-        gn gen $OUTPUT_FOLDER --args="import(\"${GN_IMPORT}\") cc_wrapper=\"sccache\" use_siso=false ${EXTRA_GN_ARGS}"
+        #
+        # sccache cannot cache compiles that use Clang header modules
+        # (-fmodules) or the -Xclang -falloc-token-mode flag that
+        # use_alloc_token adds. Chromium enables both by default, which made
+        # every compile non-cacheable. CI builds are only used for specs and
+        # internal testing (devices run the Yocto-built Electron), so drop
+        # both, including AllocToken's allocator hardening.
+        gn gen $OUTPUT_FOLDER --args="import(\"${GN_IMPORT}\") cc_wrapper=\"sccache\" use_siso=false use_clang_modules=false use_alloc_token=false"
  
     - name: Run Ninja Build
       run: |
