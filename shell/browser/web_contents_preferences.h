@@ -152,6 +152,7 @@ class WebContentsPreferences
   bool text_areas_are_resizable_;
   bool webgl_;
   bool enable_preferred_size_mode_;
+  bool enable_pinch_zoom_;
   bool web_security_;
   bool allow_running_insecure_content_;
   bool navigate_on_drag_drop_;

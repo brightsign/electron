@@ -207,6 +207,7 @@ void WebContentsPreferences::Clear() {
   text_areas_are_resizable_ = true;
   webgl_ = true;
   enable_preferred_size_mode_ = false;
+  enable_pinch_zoom_ = true;
   web_security_ = true;
   allow_running_insecure_content_ = false;
   navigate_on_drag_drop_ = false;
@@ -258,6 +259,7 @@ void WebContentsPreferences::SetFromDictionary(
   web_preferences.Get(options::kWebGL, &webgl_);
   web_preferences.Get(options::kEnablePreferredSizeMode,
                       &enable_preferred_size_mode_);
+  web_preferences.Get(options::kEnablePinchZoom, &enable_pinch_zoom_);
   web_preferences.Get(options::kWebSecurity, &web_security_);
   if (!web_preferences.Get(options::kAllowRunningInsecureContent,
                            &allow_running_insecure_content_) &&
@@ -530,6 +532,7 @@ void WebContentsPreferences::OverrideWebkitPrefs(
   prefs->v8_cache_options = v8_cache_options_;
 
   prefs->dom_paste_enabled = deprecated_paste_enabled_;
+  prefs->enable_pinch_zoom = enable_pinch_zoom_;
 
   if (default_minimum_page_scale_factor_)
     prefs->default_minimum_page_scale_factor =
