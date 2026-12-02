@@ -799,12 +799,21 @@ describe('<webview> tag', () => {
     });
 
     it('blocks accessing cross-origin frames', async () => {
+      // BrightSign builds never commit Chromium's error page, so a popup opened
+      // to a closed port stays on about:blank. Serve a page for the popup.
+      const server = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<html><body>Blank Page</body></html>');
+      });
+      defer(() => server.close());
+      const serverUrl = (await listen(server)).url;
+
       // Don't wait for loading to finish.
       loadWebView(w.webContents, {
         allowpopups: 'on',
         nodeintegration: 'on',
         webpreferences: 'contextIsolation=no',
-        src: `file://${path.join(fixtures, 'api', 'native-window-open-cross-origin.html')}`
+        src: `file://${path.join(fixtures, 'api', 'native-window-open-cross-origin.html')}?url=${encodeURIComponent(serverUrl)}`
       });
 
       const [, content] = await once(ipcMain, 'answer');

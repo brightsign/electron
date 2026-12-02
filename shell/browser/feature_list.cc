@@ -74,7 +74,14 @@ void InitializeFeatureList() {
       // See https://chromium-review.googlesource.com/c/chromium/src/+/6910012
       // Needed until we rework some of our logic and checks to enable this
       // properly.
-      std::string(",") + network::features::kLocalNetworkAccessChecks.name;
+      std::string(",") + network::features::kLocalNetworkAccessChecks.name +
+      // BTM (Bounce Tracking Mitigations, formerly DIPS) is a Chrome browser
+      // anti-bounce-tracking feature that does not apply to Electron apps.
+      // Its SQLite database uses exclusive locking by default, which causes a
+      // FATAL crash ("database is locked") when multiple Electron processes
+      // share the same user data directory and both try to open the BTM DB
+      // concurrently. Disabling it prevents the DB from ever being created.
+      std::string(",") + features::kBtm.name;
 
 #if BUILDFLAG(IS_WIN)
   // See https://chromium-review.googlesource.com/c/chromium/src/+/7204292
