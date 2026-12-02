@@ -189,6 +189,13 @@ jobs:
         echo "Fetching chromium build tools to get export_tarball.py"
         git clone https://chromium.googlesource.com/chromium/tools/build --depth 1
 
+        # The tarball has no .git directories, so GN cannot derive
+        # v8_embedder_string from V8's Git history (build/args/all.gn).
+        # Record it in src/v8/.electron-patch-fingerprint.json, as upstream's
+        # checkout action does before it removes .git directories.
+        echo "Recording V8 patch fingerprint"
+        python3 src/electron/script/v8-patch-fingerprint.py --write-ci-cache
+
         echo "Running export_tarball.py"
         ./build/recipes/recipe_modules/chromium/resources/export_tarball.py $RELEASE_SRC_FOLDER/${{ env.SOURCE_RELEASE_FILE_NAME }} --basename src --src-dir=./src --version=${{ env.ELECTRON_VERSION }} --remove-nonessential-files    
 
