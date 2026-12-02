@@ -164,6 +164,7 @@
 * `focusOnNavigation` boolean (optional) - Whether to focus the WebContents
   when navigating. Default is `true`.
 * `disableWakeLocks` boolean (optional) - Whether to disable the wake locks of the WebContents. Default is `false`.
+* `enablePinchZoom` boolean (optional) - Sets whether to enable pinch to zoom in Chromium. Default is `true`.
 
 [chrome-content-scripts]: https://developer.chrome.com/extensions/content_scripts#execution-environment
 [runtime-enabled-features]: https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/runtime_enabled_features.json5

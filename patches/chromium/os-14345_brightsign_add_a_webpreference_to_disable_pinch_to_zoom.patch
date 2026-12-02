@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <tbashir@brightsign.biz>
+Date: Thu, 22 Jun 2023 14:23:48 +0100
+Subject: OS-14345: BrightSign Add a webpreference to disable pinch to zoom
+
+In chromium pinch to zoom can be disabled globally using the command line switch
+disable-pinch. BrightSign has a requirement to beable to disable pinch to zoom
+at a browser window level. This patch adds enable_pinch_zoom as a webpreference
+and sets its value in RenderWidgetHostViewEventHandler. The webpreference will
+present on all platforms, but the change to set it is only present in aura (linux).
+The webpreference will only be used if disable-pinch has not been set on the
+command line.
+
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+index 4eb9c18f205c812104f88fb1f624e61f7f747c46..9f59b0822134c41f01d78be6f2481eab19c5eebf 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -397,6 +397,8 @@ RenderWidgetHostViewAura::RenderWidgetHostViewAura(
+     double_tap_to_zoom_enabled_ =
+         owner_delegate->GetWebkitPreferencesForWidget()
+             .double_tap_to_zoom_enabled;
++
++    event_handler_->SetPinchZoomEnabled(owner_delegate->GetWebkitPreferencesForWidget().enable_pinch_zoom);
+   }
+ 
+ #if BUILDFLAG(IS_WIN)
+diff --git a/content/browser/renderer_host/render_widget_host_view_event_handler.cc b/content/browser/renderer_host/render_widget_host_view_event_handler.cc
+index b79c8de42597b625a0156cb8844a7e2f45f91d74..5de8ff8a4e1ae0c8e457a3d057bedf223a8bb00e 100644
+--- a/content/browser/renderer_host/render_widget_host_view_event_handler.cc
++++ b/content/browser/renderer_host/render_widget_host_view_event_handler.cc
+@@ -133,6 +133,14 @@ RenderWidgetHostViewEventHandler::~RenderWidgetHostViewEventHandler() {
+   CHECK(!mouse_locked_, base::NotFatalUntil::M152);
+ }
+ 
++void RenderWidgetHostViewEventHandler::SetPinchZoomEnabled(bool pinch_zoom_enabled) {
++    // Pinch to zoom is controlled globally by a command line switch and (as a BrightSign
++    // feature) also by a webpreference. If the command line switch has been used, it
++    // disables pinch to zoom regardless of the web preference; that check is done by
++    // RenderWidgetHostImpl::IsPinchToZoomEnabled() in OnGestureEvent().
++    pinch_zoom_enabled_ = pinch_zoom_enabled;
++}
++
+ void RenderWidgetHostViewEventHandler::SetPopupChild(
+     RenderWidgetHostViewBase* popup_child_host_view,
+     ui::EventHandler* popup_child_event_handler) {
+@@ -611,7 +619,7 @@ void RenderWidgetHostViewEventHandler::OnGestureEvent(ui::GestureEvent* event) {
+   if ((event->type() == ui::EventType::kGesturePinchBegin ||
+        event->type() == ui::EventType::kGesturePinchUpdate ||
+        event->type() == ui::EventType::kGesturePinchEnd) &&
+-      !host_->IsPinchToZoomEnabled()) {
++      (!host_->IsPinchToZoomEnabled() || !pinch_zoom_enabled_)) {
+     event->SetHandled();
+     return;
+   }
+diff --git a/content/browser/renderer_host/render_widget_host_view_event_handler.h b/content/browser/renderer_host/render_widget_host_view_event_handler.h
+index 46bb82cfd3b78fa8386bfceee8aba2d8741eb767..57c2f1665939518d821b2b6dd9e47a0d674fd887 100644
+--- a/content/browser/renderer_host/render_widget_host_view_event_handler.h
++++ b/content/browser/renderer_host/render_widget_host_view_event_handler.h
+@@ -184,6 +184,8 @@ class CONTENT_EXPORT RenderWidgetHostViewEventHandler
+         .set_max_time_between_phase_ended_and_momentum_phase_began(timeout);
+   }
+ 
++  void SetPinchZoomEnabled(bool pinch_zoom_enabled);
++
+  private:
+   FRIEND_TEST_ALL_PREFIXES(InputMethodResultAuraTest,
+                            FinishImeCompositionSession);
+@@ -275,6 +277,12 @@ class CONTENT_EXPORT RenderWidgetHostViewEventHandler
+   std::unique_ptr<aura::ScopedEnableUnadjustedMouseEvents>
+       mouse_locked_unadjusted_movement_;
+ 
++  // BrightSign: whether the enable_pinch_zoom webpreference allows
++  // pinch-to-zoom for this view. The global disable-pinch switch and
++  // ContentBrowserClient::IsPinchToZoomAllowed() are checked separately via
++  // RenderWidgetHostImpl::IsPinchToZoomEnabled().
++  bool pinch_zoom_enabled_ = true;
++
+   // This flag when set ensures that we send over a notification to blink that
+   // the current view has focus.
+   bool set_focus_on_mouse_down_or_key_event_ = false;
+diff --git a/third_party/blink/public/common/web_preferences/web_preferences.h b/third_party/blink/public/common/web_preferences/web_preferences.h
+index c0cf193c4520e88750c26d83d1c15d9a22458db7..2cacbbb0dd3b034c7835c1a2e1eef6339c32eaad 100644
+--- a/third_party/blink/public/common/web_preferences/web_preferences.h
++++ b/third_party/blink/public/common/web_preferences/web_preferences.h
+@@ -100,6 +100,7 @@ struct BLINK_COMMON_EXPORT WebPreferences {
+   bool privileged_webgl_extensions_enabled = false;
+   bool webgl_errors_to_console_enabled = true;
+   bool hide_scrollbars = false;
++  bool enable_pinch_zoom = false;
+   // If true, ignore ::-webkit-scrollbar-* CSS pseudo-elements in stylesheets
+   // and use default values for `ScrollbarWidth` and `ScrollbarColor`
+   // CSS properties.
