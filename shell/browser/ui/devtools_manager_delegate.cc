@@ -17,6 +17,7 @@
 #include "content/public/browser/devtools_socket_factory.h"
 #include "content/public/common/content_switches.h"
 #include "electron/grit/electron_resources.h"
+#include "net/base/ip_address.h"
 #include "net/base/net_errors.h"
 #include "net/socket/stream_socket.h"
 #include "net/socket/tcp_server_socket.h"
@@ -74,7 +75,16 @@ std::unique_ptr<content::DevToolsSocketFactory> CreateSocketFactory() {
       DLOG(WARNING) << "Invalid http debugger port number " << temp_port;
     }
   }
-  return std::make_unique<TCPServerSocketFactory>("127.0.0.1", port);
+  net::IPAddress address;
+  std::string address_str = "127.0.0.1";
+  if (command_line.HasSwitch(switches::kRemoteDebuggingAddress)) {
+    address_str =
+        command_line.GetSwitchValueASCII(switches::kRemoteDebuggingAddress);
+    if (!address.AssignFromIPLiteral(address_str)) {
+      DLOG(WARNING) << "Invalid devtools server address: " << address_str;
+    }
+  }
+  return std::make_unique<TCPServerSocketFactory>(address_str, port);
 }
 
 const char kBrowserCloseMethod[] = "Browser.close";
