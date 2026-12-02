@@ -3490,6 +3490,10 @@ SkRegion* WebContents::draggable_region() {
 void WebContents::DidStartNavigation(
     content::NavigationHandle* navigation_handle) {
   base::AutoReset<bool> resetter(&is_safe_to_delete_, false);
+  // BrightSign: never commit Chromium's error page. A failed navigation leaves
+  // the frame as it was and is reported through did-fail-provisional-load and
+  // did-fail-load from DidFinishNavigation().
+  navigation_handle->SetSilentlyIgnoreErrors();
   native_lifecycle_->load_url_promises_.DidStartNavigation(
       navigation_handle->GetURL().possibly_invalid_spec(),
       navigation_handle->IsSameDocument(), navigation_handle->IsInMainFrame());
@@ -3613,18 +3617,19 @@ void WebContents::DidFinishNavigation(
     navigation_discarded_by_process_gone_ = true;
   }
 
-  if (!navigation_handle->HasCommitted())
-    return;
-
+  // Failed navigations don't commit (see SetSilentlyIgnoreErrors() in
+  // DidStartNavigation()), so they are reported below as well.
   bool is_main_frame = navigation_handle->IsInMainFrame();
-  content::RenderFrameHost* frame_host =
-      navigation_handle->GetRenderFrameHost();
+  content::RenderFrameHost* frame_host = nullptr;
+  if (navigation_handle->HasCommitted()) {
+    frame_host = navigation_handle->GetRenderFrameHost();
+  }
   int frame_process_id = -1, frame_routing_id = -1;
   if (frame_host) {
     frame_process_id = frame_host->GetProcess()->GetID().GetUnsafeValue();
     frame_routing_id = frame_host->GetRoutingID();
   }
-  if (!navigation_handle->IsErrorPage()) {
+  if (!navigation_handle->IsErrorPage() && navigation_handle->HasCommitted()) {
     auto url = navigation_handle->GetURL();
     bool is_same_document = navigation_handle->IsSameDocument();
     if (is_same_document) {

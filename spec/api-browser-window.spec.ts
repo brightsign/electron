@@ -65,6 +65,17 @@ const require = createRequire(import.meta.url);
 const fixtures = path.resolve(import.meta.dirname, 'fixtures');
 const mainFixtures = path.resolve(import.meta.dirname, 'fixtures');
 
+// BrightSign builds never commit Chromium's error page, so a popup opened to a
+// closed port stays on about:blank. Serve a page for the popup instead.
+async function listenBlankPage() {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end('<html><body>Blank Page</body></html>');
+  });
+  defer(() => server.close());
+  return (await listen(server)).url;
+}
+
 // Is the display's scale factor possibly causing rounding of pixel coordinate
 // values?
 const isScaleFactorRounding = () => {
@@ -5333,12 +5344,15 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           }
         });
 
+        const serverUrl = await listenBlankPage();
         const preloadPath = path.join(mainFixtures, 'api', 'new-window-preload.js');
         w.webContents.setWindowOpenHandler(() => ({
           action: 'allow',
           overrideBrowserWindowOptions: { webPreferences: { preload: preloadPath } }
         }));
-        w.loadFile(path.join(fixtures, 'api', 'new-window.html'));
+        await w.loadFile(path.join(fixtures, 'api', 'new-window.html'), {
+          query: { url: serverUrl }
+        });
         const [, { argv }] = await once(ipcMain, 'answer');
         expect(argv).toContain('--enable-sandbox');
       });
@@ -5351,12 +5365,15 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           }
         });
 
+        const serverUrl = await listenBlankPage();
         const preloadPath = path.join(mainFixtures, 'api', 'new-window-preload.js');
         w.webContents.setWindowOpenHandler(() => ({
           action: 'allow',
           overrideBrowserWindowOptions: { webPreferences: { preload: preloadPath, contextIsolation: false } }
         }));
-        w.loadFile(path.join(fixtures, 'api', 'new-window.html'));
+        await w.loadFile(path.join(fixtures, 'api', 'new-window.html'), {
+          query: { url: serverUrl }
+        });
         const [[, childWebContents]] = await Promise.all([
           once(app, 'web-contents-created') as Promise<[any, WebContents]>,
           once(ipcMain, 'answer')
@@ -5370,14 +5387,15 @@ describe('BrowserWindow module', { retry: 0 }, () => {
           show: false,
           webPreferences: {
             sandbox: true,
-            // The child opens http://localhost at zoomFactor 2.0, which records a
-            // per-host zoom level for `localhost` that is persisted to the session's
+            // The child opens a local server at zoomFactor 2.0, which records a
+            // per-host zoom level for `127.0.0.1` that is persisted to the session's
             // prefs. Use a throwaway partition so it can't leak into other specs
-            // that load localhost in the default session.
+            // that load 127.0.0.1 in the default session.
             partition: 'window-open-zoom-factor'
           }
         });
 
+        const serverUrl = await listenBlankPage();
         w.webContents.setWindowOpenHandler(() => ({
           action: 'allow',
           overrideBrowserWindowOptions: {
@@ -5386,7 +5404,9 @@ describe('BrowserWindow module', { retry: 0 }, () => {
             }
           }
         }));
-        w.loadFile(path.join(fixtures, 'api', 'new-window.html'));
+        w.loadFile(path.join(fixtures, 'api', 'new-window.html'), {
+          query: { url: serverUrl }
+        });
         const [childWindow] = (await once(w.webContents, 'did-create-window')) as [BrowserWindow, any];
         await once(childWindow.webContents, 'did-finish-load');
         expect(Math.abs(childWindow.webContents.getZoomFactor() - 2.0)).toBeLessThanOrEqual(0.1);
@@ -5577,8 +5597,11 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         expect(content).toBe('Hello');
       });
       it('blocks accessing cross-origin frames', async () => {
+        const serverUrl = await listenBlankPage();
         const answer = once(ipcMain, 'answer');
-        w.loadFile(path.join(fixtures, 'api', 'native-window-open-cross-origin.html'));
+        await w.loadFile(path.join(fixtures, 'api', 'native-window-open-cross-origin.html'), {
+          query: { url: serverUrl }
+        });
         const [, content] = await answer;
         expect(content).toBe(
           "Failed to read a named property 'toString' from 'Location': Blocked a frame with origin \"file://\" from accessing a cross-origin frame."
@@ -5643,6 +5666,7 @@ describe('BrowserWindow module', { retry: 0 }, () => {
         await webviewLoaded;
       });
       it('should open windows with the options configured via setWindowOpenHandler handlers', async () => {
+        const serverUrl = await listenBlankPage();
         const preloadPath = path.join(mainFixtures, 'api', 'new-window-preload.js');
         w.webContents.setWindowOpenHandler(() => ({
           action: 'allow',
@@ -5653,7 +5677,9 @@ describe('BrowserWindow module', { retry: 0 }, () => {
             }
           }
         }));
-        w.loadFile(path.join(fixtures, 'api', 'new-window.html'));
+        await w.loadFile(path.join(fixtures, 'api', 'new-window.html'), {
+          query: { url: serverUrl }
+        });
         const [[, childWebContents]] = await Promise.all([
           once(app, 'web-contents-created') as Promise<[any, WebContents]>,
           once(ipcMain, 'answer')
