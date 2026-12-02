@@ -155,6 +155,24 @@ describe('app module', () => {
     });
   });
 
+  ifdescribe(process.platform === 'linux')('app.addFont(path)', () => {
+    it('makes the font available to pages loaded afterwards', async () => {
+      const appProcess = cp.spawn(process.execPath, [path.join(fixturesPath, 'api', 'add-font')]);
+      defer(() => {
+        if (appProcess.exitCode === null && appProcess.signalCode === null) appProcess.kill();
+      });
+      let output = '';
+      appProcess.stdout!.on('data', (data) => {
+        output += data;
+      });
+      const [code] = await once(appProcess, 'close');
+      expect(code, output).toBe(0);
+      // The family was looked up before the font was added, which must not
+      // hide the font from the pages that follow.
+      expect(JSON.parse(output)).toEqual({ before: false, added: true, after: true, missing: false });
+    });
+  });
+
   describe('app.getLocale()', () => {
     it('should not be empty', () => {
       expect(app.getLocale()).not.toBe('');
