@@ -508,6 +508,57 @@ describe('app module', () => {
       expect(code).toBe(0);
     });
 
+    ifit(['darwin', 'linux'].includes(process.platform))(
+      'uses --singleton-dir for singleton files and locking',
+      { timeout: 120000 },
+      async () => {
+        const appPath = path.join(fixturesPath, 'api', 'singleton');
+        const singletonDir = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-singleton-dir-'));
+        const unusableDir = path.join(singletonDir, 'not-a-directory');
+        const userDataDir = path.join(singletonDir, 'user-data');
+        fs.writeFileSync(unusableDir, '');
+        defer(() => fs.rmSync(singletonDir, { recursive: true, force: true }));
+
+        const spawnApp = (dir: string) => {
+          const child = cp.spawn(process.execPath, [
+            appPath,
+            `--singleton-dir=${dir}`,
+            `--user-data-dir=${userDataDir}`
+          ]);
+          defer(() => {
+            if (child.exitCode === null && child.signalCode === null) child.kill();
+          });
+          return child;
+        };
+
+        const first = spawnApp(singletonDir);
+        const firstExit = once(first, 'exit');
+        let firstOutput = '';
+        first.stdout.on('data', (data) => {
+          firstOutput += data;
+        });
+        await waitUntil(() => firstOutput.includes('started'), { timeout: 30000 });
+
+        for (const filename of ['SingletonSocket', 'SingletonLock', 'SingletonCookie']) {
+          expect(fs.lstatSync(path.join(singletonDir, filename)).isSymbolicLink()).toBe(true);
+          expect(fs.existsSync(path.join(userDataDir, filename))).toBe(false);
+        }
+
+        const second = spawnApp(singletonDir);
+        const [secondCode] = await once(second, 'exit');
+        expect(secondCode).toBe(1);
+        const [firstCode] = await firstExit;
+        expect(firstCode).toBe(0);
+
+        const unusable = spawnApp(unusableDir);
+        const [unusableCode] = await once(unusable, 'exit');
+        expect(unusableCode).toBe(1);
+        for (const filename of ['SingletonSocket', 'SingletonLock', 'SingletonCookie']) {
+          expect(fs.existsSync(path.join(userDataDir, filename))).toBe(false);
+        }
+      }
+    );
+
     async function testArgumentPassing(testArgs: SingleInstanceLockTestArgs) {
       const appPath = path.join(fixturesPath, 'api', 'singleton-data');
       const first = cp.spawn(process.execPath, [appPath, ...testArgs.args]);
