@@ -38,6 +38,7 @@
 #include "shell/common/options_switches.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/hit_test.h"
+#include "ui/base/ime/input_method_base.h"
 #include "ui/compositor/compositor.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/insets.h"
@@ -480,9 +481,17 @@ NativeWindowViews::NativeWindowViews(const int32_t base_window_id,
   aura::Window* window = GetNativeWindow();
   if (window)
     window->AddPreTargetHandler(this);
+
+  ui::InputMethod* input_method = widget()->GetInputMethod();
+  if (input_method)
+    input_method->AddObserver(this);
 }
 
 NativeWindowViews::~NativeWindowViews() {
+  // Remove observers.
+  ui::InputMethod* input_method = widget()->GetInputMethod();
+  if (input_method)
+    input_method->RemoveObserver(this);
   widget()->RemoveObserver(this);
 
 #if BUILDFLAG(IS_WIN)
@@ -566,6 +575,49 @@ void NativeWindowViews::SetGTKDarkThemeEnabled(bool use_dark_theme) {
   }
 #endif
 }
+
+#if BUILDFLAG(IS_LINUX)
+void NativeWindowViews::SetWindowTransform(
+    blink::mojom::WindowTransformType transform_type) {
+  const gfx::AcceleratedWidget accelerated_widget = GetAcceleratedWidget();
+  aura::WindowTreeHost* const host =
+      aura::WindowTreeHost::GetForAcceleratedWidget(accelerated_widget);
+
+  gfx::OverlayTransform window_transform = gfx::OVERLAY_TRANSFORM_NONE;
+
+  switch (transform_type) {
+    case blink::mojom::WindowTransformType::kWindowTransformTypeRotate90:
+      window_transform = gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_90;
+      break;
+    case blink::mojom::WindowTransformType::kWindowTransformTypeRotate180:
+      window_transform = gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_180;
+      break;
+    case blink::mojom::WindowTransformType::kWindowTransformTypeRotate270:
+      window_transform = gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270;
+      break;
+    case blink::mojom::WindowTransformType::kWindowTransformTypeMirror:
+      window_transform = gfx::OVERLAY_TRANSFORM_FLIP_HORIZONTAL;
+      break;
+    // Since its flip horizontal and rotate 90, it is equivalent to flip
+    // vertical and rotate 270.
+    case blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate90:
+      window_transform = gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270;
+      break;
+    case blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate180:
+      window_transform = gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL;
+      break;
+    // Since its flip horizontal and rotate 270, it is equivalent to flip
+    // vertical and rotate 90.
+    case blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate270:
+      window_transform = gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90;
+      break;
+    default:
+      window_transform = gfx::OVERLAY_TRANSFORM_NONE;
+      break;
+  }
+  host->SetDisplayTransformHint(window_transform);
+}
+#endif
 
 void NativeWindowViews::SetContentView(views::View* view) {
   if (views::View* old_view = content_view()) {
@@ -1200,9 +1252,15 @@ void NativeWindowViews::SetAlwaysOnTop(const ui::ZOrderLevel z_order,
                                        const std::string& level,
                                        const int relativeLevel) {
   const bool level_changed = z_order != widget()->GetZOrderLevel();
-  const bool always_on_top = z_order != ui::ZOrderLevel::kNormal;
+  bool always_on_top = z_order != ui::ZOrderLevel::kNormal;
 
-  widget()->SetZOrderLevel(z_order);
+  if (z_order == ui::ZOrderLevel::kFloatingWindow) {
+    always_on_top = false;
+    // Custom feature for BrightSign to beable to set an absolute Z-index
+    widget()->SetZOrderLevel((ui::ZOrderLevel)relativeLevel);
+  } else {
+    widget()->SetZOrderLevel(z_order);
+  }
 
 #if BUILDFLAG(IS_WIN)
   // Reset the placement flag.
@@ -1955,6 +2013,16 @@ void NativeWindowViews::OnWidgetBoundsChanged(views::Widget* changed_widget,
     NotifyWindowResize();
     widget_size_ = new_bounds.size();
   }
+}
+
+void NativeWindowViews::OnTextInputStateChanged(
+    const ui::TextInputClient* client) {
+  bool should_show = false;
+  if (client) {
+    // Check if virtual keyboard needs to be shown or hidden
+    should_show = client->GetTextInputType() != ui::TEXT_INPUT_TYPE_NONE;
+  }
+  NotifyVirtualKeyboardVisibilityChanged(should_show);
 }
 
 void NativeWindowViews::OnWidgetDestroying(views::Widget* widget) {

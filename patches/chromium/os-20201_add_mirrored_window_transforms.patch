@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <120014322+t-bashir-bs@users.noreply.github.com>
+Date: Tue, 21 Jul 2026 12:00:00 +0000
+Subject: Add hardware-accelerated mirrored window transforms
+
+Extend window and overlay transforms with mirrored quarter turns. Propagate
+these transforms through Viz and the Linux Wayland, Vulkan, and DRM hardware
+presentation paths, and update Aura bounds, popup, and input transforms.
+
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+index ec8b648ea1c0c00ffcd61dcb4d4cd7a4b723a308..fc2b589cb666c50a55ebf287c5c5414d6bf1152d 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -412,6 +412,20 @@ RenderWidgetHostViewAura::RenderWidgetHostViewAura(
+       case blink::mojom::WindowTransformType::kWindowTransformTypeRotate270:
+         window_transform_ = gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270;
+         break;
++      case blink::mojom::WindowTransformType::kWindowTransformTypeMirror:
++        window_transform_ = gfx::OVERLAY_TRANSFORM_FLIP_HORIZONTAL;
++        break;
++      case blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate90:
++        // Since its flip horizontal and rotate 90, it is equivalent to flip vertical and rotate 270.
++        window_transform_ = gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270;
++        break;
++      case blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate180:
++        window_transform_ = gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL;
++        break;
++      case blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate270:
++        // Since its flip horizontal and rotate 270, it is equivalent to flip vertical and rotate 90.
++        window_transform_ = gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90;
++        break;
+       default:
+         window_transform_ = gfx::OVERLAY_TRANSFORM_NONE;
+         break;
+@@ -4198,6 +4212,14 @@ gfx::Rect RenderWidgetHostViewAura::GetTransformedPopupBounds(const gfx::Rect& n
+     transformed_bounds.Offset(parent_bounds.OffsetFromOrigin());
+ 
+   switch (window_transform_) {
++    case gfx::OVERLAY_TRANSFORM_FLIP_HORIZONTAL:
++      transformed_bounds.Offset(-original_popup_bounds_.width(), 0);
++      break;
++
++    case gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL:
++      transformed_bounds.Offset(0, -original_popup_bounds_.height());
++      break;
++
+     case gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_90:
+       transformed_bounds.set_size(gfx::Size(original_popup_bounds_.height(), original_popup_bounds_.width()));
+       transformed_bounds.Offset(-original_popup_bounds_.height(), 0);
+@@ -4212,6 +4234,16 @@ gfx::Rect RenderWidgetHostViewAura::GetTransformedPopupBounds(const gfx::Rect& n
+       transformed_bounds.Offset(0, -original_popup_bounds_.width());
+       break;
+ 
++    case gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270:
++      transformed_bounds.set_size(gfx::Size(original_popup_bounds_.height(), original_popup_bounds_.width()));
++      transformed_bounds.Offset(-original_popup_bounds_.height(),
++                                -original_popup_bounds_.width());
++      break;
++
++    case gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90:
++      transformed_bounds.set_size(gfx::Size(original_popup_bounds_.height(), original_popup_bounds_.width()));
++      break;
++
+     default:
+       break;
+   }
+diff --git a/third_party/blink/public/mojom/webpreferences/web_preferences.mojom b/third_party/blink/public/mojom/webpreferences/web_preferences.mojom
+index 8d5e76291dfa5bc2a858c495ca04088652653d1c..66ed865c0ebe6babe97fa4b6b0325171808efebe 100644
+--- a/third_party/blink/public/mojom/webpreferences/web_preferences.mojom
++++ b/third_party/blink/public/mojom/webpreferences/web_preferences.mojom
+@@ -119,6 +119,10 @@ enum WindowTransformType {
+   kWindowTransformTypeRotate90,
+   kWindowTransformTypeRotate180,
+   kWindowTransformTypeRotate270,
++  kWindowTransformTypeMirror,
++  kWindowTransformTypeMirrorRotate90,
++  kWindowTransformTypeMirrorRotate180,
++  kWindowTransformTypeMirrorRotate270,
+ };
+ 
+ struct WebPreferences {
+diff --git a/ui/aura/window_tree_host.cc b/ui/aura/window_tree_host.cc
+index 84394ced025733fc6990e0c67ba4c189ccbf324e..3aa6ccc579490097085b4e87c812643dedd94102 100644
+--- a/ui/aura/window_tree_host.cc
++++ b/ui/aura/window_tree_host.cc
+@@ -188,6 +188,7 @@ void WindowTreeHost::SetDisplayTransformHint(gfx::OverlayTransform transform) {
+     return;
+ 
+   compositor()->SetDisplayTransformHint(transform);
++  compositor()->ScheduleFullRedraw();
+   OnHostResizedInPixels(GetBoundsInPixels().size());
+   CalculateInputTransform(transform);
+ }
+@@ -210,7 +211,9 @@ gfx::Rect WindowTreeHost::GetTransformedWindowBounds(const gfx::Rect& new_bounds
+ 
+   if (IsPopup()) {
+     if (transform_hint_ == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_90 ||
+-        transform_hint_ == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270) {
++        transform_hint_ == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270 ||
++        transform_hint_ == gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90 ||
++        transform_hint_ == gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270) {
+       // Make the window bounds equal the original popup bounds with the width and height swapped.
+       transformed_bounds.set_size(gfx::Size(original_popup_bounds_.height(), original_popup_bounds_.width()));
+     }
+@@ -218,7 +221,9 @@ gfx::Rect WindowTreeHost::GetTransformedWindowBounds(const gfx::Rect& new_bounds
+   else {
+     gfx::Rect window_bounds = GetBoundsInPixels();
+     if ((transform_hint_ == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_90 ||
+-         transform_hint_ == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270) &&
++         transform_hint_ == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270 ||
++         transform_hint_ == gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90 ||
++         transform_hint_ == gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270) &&
+         window_bounds.height() && window_bounds.width()) {
+       float window_aspect_ratio = (float)window_bounds.width() / (float)window_bounds.height();
+       float new_aspect_ratio = (float)new_bounds.width() / (float)new_bounds.height();
+@@ -239,7 +244,9 @@ gfx::Rect WindowTreeHost::GetNonTransformedWindowBounds(const gfx::Rect& new_bou
+   gfx::Rect window_bounds = GetBoundsInPixels();
+ 
+   if ((transform_hint_ == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_90 ||
+-       transform_hint_ == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270) &&
++       transform_hint_ == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270 ||
++       transform_hint_ == gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90 ||
++       transform_hint_ == gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270) &&
+        window_bounds.height() && window_bounds.width()) {
+     float window_aspect_ratio = (float)window_bounds.width() / (float)window_bounds.height();
+     float new_aspect_ratio = (float)new_bounds.width() / (float)new_bounds.height();
+@@ -259,6 +266,18 @@ void WindowTreeHost::CalculateInputTransform(gfx::OverlayTransform transform) {
+   popup_transform_.MakeIdentity();
+ 
+   switch (transform) {
++    case gfx::OVERLAY_TRANSFORM_FLIP_HORIZONTAL:
++      input_transform_ = gfx::Transform::Affine(
++          -1, 0, 0, 1, GetBoundsInPixels().width(), 0);
++      popup_transform_ = input_transform_;
++      break;
++
++    case gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL:
++      input_transform_ = gfx::Transform::Affine(
++          1, 0, 0, -1, 0, GetBoundsInPixels().height());
++      popup_transform_ = input_transform_;
++      break;
++
+     case gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_90:
+       input_transform_.Translate(0, GetBoundsInPixels().width());
+       input_transform_.Rotate(-90);
+@@ -283,6 +302,20 @@ void WindowTreeHost::CalculateInputTransform(gfx::OverlayTransform transform) {
+       popup_transform_.Rotate(-90);
+       break;
+ 
++    case gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270:
++      input_transform_ = gfx::Transform::Affine(
++          0, -1, -1, 0, GetBoundsInPixels().height(),
++          GetBoundsInPixels().width());
++      popup_transform_ = gfx::Transform::Affine(
++          0, -1, -1, 0, GetBoundsInPixels().width(),
++          GetBoundsInPixels().height());
++      break;
++
++    case gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90:
++      input_transform_ = gfx::Transform::Affine(0, 1, 1, 0, 0, 0);
++      popup_transform_ = input_transform_;
++      break;
++
+     default:
+       break;
+   }
+diff --git a/ui/ozone/platform/drm/gpu/hardware_display_plane_atomic.cc b/ui/ozone/platform/drm/gpu/hardware_display_plane_atomic.cc
+index 5f1a2c098c764ec42860fb9fdf8047d0ab79352a..5af4252175ac87f0d91d967238b9c35b4382b2a6 100644
+--- a/ui/ozone/platform/drm/gpu/hardware_display_plane_atomic.cc
++++ b/ui/ozone/platform/drm/gpu/hardware_display_plane_atomic.cc
+@@ -36,7 +36,9 @@ uint32_t OverlayTransformToDrmRotationPropertyValue(
+     case gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270:
+       return DRM_MODE_ROTATE_90;
+     case gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90:
++      return DRM_MODE_REFLECT_Y | DRM_MODE_ROTATE_90;
+     case gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270:
++      return DRM_MODE_REFLECT_Y | DRM_MODE_ROTATE_270;
+     default:
+       NOTREACHED();
+   }
+@@ -55,6 +57,8 @@ bool IsRotationTransformSupported(gfx::OverlayTransform transform,
+                                   bool is_original_buffer) {
+   if ((transform == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_90) ||
+       (transform == gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270) ||
++      (transform == gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90) ||
++      (transform == gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270) ||
+       (transform == gfx::OVERLAY_TRANSFORM_FLIP_HORIZONTAL)) {
+     if (is_original_buffer && (format_fourcc == DRM_FORMAT_NV12 ||
+                                format_fourcc == DRM_FORMAT_P010)) {
+diff --git a/ui/ozone/platform/wayland/common/wayland_util.cc b/ui/ozone/platform/wayland/common/wayland_util.cc
+index 6d0d802bda39e879f86ded06e1d02692546af4e6..1559ff123508e4525c1b13cc470df27f4aef321e 100644
+--- a/ui/ozone/platform/wayland/common/wayland_util.cc
++++ b/ui/ozone/platform/wayland/common/wayland_util.cc
+@@ -148,7 +148,9 @@ wl_output_transform ToWaylandTransform(gfx::OverlayTransform transform) {
+     case gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270:
+       return WL_OUTPUT_TRANSFORM_90;
+     case gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90:
++      return WL_OUTPUT_TRANSFORM_FLIPPED_270;
+     case gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270:
++      return WL_OUTPUT_TRANSFORM_FLIPPED_90;
+     default:
+       break;
+   }

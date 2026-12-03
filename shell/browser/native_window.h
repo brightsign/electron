@@ -25,6 +25,7 @@
 #include "extensions/browser/app_window/size_constraints.h"
 #include "shell/browser/native_window_observer.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+#include "third_party/blink/public/mojom/webpreferences/web_preferences.mojom-shared.h"
 #include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget_delegate.h"
 
@@ -209,6 +210,10 @@ class NativeWindow : public views::WidgetDelegate {
   virtual bool IsFocusable() const;
   virtual void SetMenu(ElectronMenuModel* menu) {}
   virtual void SetParentWindow(NativeWindow* parent);
+#if BUILDFLAG(IS_LINUX)
+  virtual void SetWindowTransform(
+      blink::mojom::WindowTransformType transform_type) = 0;
+#endif
   virtual content::DesktopMediaID GetDesktopMediaID() const = 0;
   virtual gfx::NativeView GetNativeView() const = 0;
   virtual gfx::NativeWindow GetNativeWindow() const = 0;
@@ -350,6 +355,8 @@ class NativeWindow : public views::WidgetDelegate {
   void NotifyWindowSystemContextMenu(int x, int y, bool* prevent_default);
   void NotifyLayoutWindowControlsOverlay();
   void NotifyWindowStateRestored();
+
+  void NotifyVirtualKeyboardVisibilityChanged(bool is_visible);
 
 #if BUILDFLAG(IS_WIN)
   void NotifyWindowMessage(UINT message, WPARAM w_param, LPARAM l_param);

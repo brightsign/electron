@@ -164,7 +164,18 @@
 * `focusOnNavigation` boolean (optional) - Whether to focus the WebContents
   when navigating. Default is `true`.
 * `disableWakeLocks` boolean (optional) - Whether to disable the wake locks of the WebContents. Default is `false`.
+* `hideScrollBars` boolean (optional) - Sets the Chromium WebPreferences
+   hide_scrollbars field. Default is `false`.
 * `enablePinchZoom` boolean (optional) - Sets whether to enable pinch to zoom in Chromium. Default is `true`.
+* `windowTransform` string (optional) _Linux_ - Specifies whether to apply a transform to the window. Default is `none`. Accepted values are
+  * `none` - There is no transform (i.e. the widget content is oriented as landscape).
+  * `rot90` - The widget content is rotated to portrait at 90 degrees (clockwise).
+  * `rot180` - The widget content is rotated to portrait at 180 degrees (clockwise).
+  * `rot270` - The widget content is rotated to portrait at 270 degrees (clockwise).
+  * `mirror` - The widget content is mirrored horizontally.
+  * `mirror_rot90` - The widget content is mirrored horizontally and rotated 90 degrees clockwise.
+  * `mirror_rot180` - The widget content is mirrored horizontally and rotated 180 degrees clockwise.
+  * `mirror_rot270` - The widget content is mirrored horizontally and rotated 270 degrees clockwise.
 
 [chrome-content-scripts]: https://developer.chrome.com/extensions/content_scripts#execution-environment
 [runtime-enabled-features]: https://source.chromium.org/chromium/chromium/src/+/main:third_party/blink/renderer/platform/runtime_enabled_features.json5

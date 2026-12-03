@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/task/single_thread_task_runner.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "gin/dictionary.h"
@@ -43,6 +44,7 @@
 #include "shell/common/options_switches.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/rect_f.h"
+#include "ui/views/views_switches.h"
 
 #if BUILDFLAG(IS_MAC)
 #include "shell/browser/api/electron_api_app_shim_host.h"
@@ -169,6 +171,10 @@ void BaseWindow::OnWrapped(v8::Isolate* isolate) {
   if (Menu* menu = Menu::application_menu())
     SetMenuNatively(menu);
 #endif
+}
+
+void BaseWindow::OnVirtualKeyboardVisibilityChanged(bool show) {
+  Emit("virtual-keyboard-visibility-changed", show);
 }
 
 BaseWindow::BaseWindow(gin::Arguments* args,
@@ -524,14 +530,19 @@ void BaseWindow::SetSheetOffset(const double offsetY,
 }
 
 void BaseWindow::SetAlwaysOnTop(bool top, gin::Arguments* args) {
-  std::string level = "floating";
-  int relative_level = 0;
-  args->GetNext(&level);
-  args->GetNext(&relative_level);
+  // Ignore this if fixed Z ordering is enabled via command line switch.
+  // We will keep the one set in Widget::InitParams::EffectiveZOrderLevel.
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+          views::switches::kUseFixedZOrdering)) {
+    std::string level = "floating";
+    int relative_level = 0;
+    args->GetNext(&level);
+    args->GetNext(&relative_level);
 
-  ui::ZOrderLevel z_order =
-      top ? ui::ZOrderLevel::kFloatingWindow : ui::ZOrderLevel::kNormal;
-  window_->SetAlwaysOnTop(z_order, level, relative_level);
+    ui::ZOrderLevel z_order =
+        top ? ui::ZOrderLevel::kFloatingWindow : ui::ZOrderLevel::kNormal;
+    window_->SetAlwaysOnTop(z_order, level, relative_level);
+  }
 }
 
 bool BaseWindow::IsAlwaysOnTop() const {
@@ -933,6 +944,38 @@ v8::Local<v8::Value> BaseWindow::GetAccentColor() const {
 }
 #endif
 
+#if BUILDFLAG(IS_LINUX)
+void BaseWindow::SetWindowTransform(const std::string& transform) {
+  blink::mojom::WindowTransformType transform_type =
+      blink::mojom::WindowTransformType::kWindowTransformTypeNone;
+
+  if (transform == "mirror") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeMirror;
+  } else if (transform == "mirror_rot90") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate90;
+  } else if (transform == "mirror_rot180") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate180;
+  } else if (transform == "mirror_rot270") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate270;
+  } else if (transform == "rot180") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeRotate180;
+  } else if (transform == "rot270") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeRotate270;
+  } else if (transform == "rot90") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeRotate90;
+  }
+
+  window_->SetWindowTransform(transform_type);
+}
+#endif
+
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
 void BaseWindow::SetTitleBarOverlay(const gin_helper::Dictionary& options,
                                     gin::Arguments* args) {
@@ -1264,6 +1307,9 @@ void BaseWindow::BuildPrototype(v8::Isolate* isolate,
 #endif
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
       .SetMethod<&BaseWindow::SetTitleBarOverlay>("setTitleBarOverlay")
+#endif
+#if BUILDFLAG(IS_LINUX)
+      .SetMethod<&BaseWindow::SetWindowTransform>("setWindowTransform")
 #endif
       .SetProperty<&BaseWindow::GetID>("id");
 }

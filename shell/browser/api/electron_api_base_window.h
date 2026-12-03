@@ -131,6 +131,7 @@ class BaseWindow : public gin_helper::TrackableObject<BaseWindow>,
 #if BUILDFLAG(IS_WIN)
   void OnWindowMessage(UINT message, WPARAM w_param, LPARAM l_param) override;
 #endif
+  void OnVirtualKeyboardVisibilityChanged(bool is_visible) override;
 
   // The NativeWindow APIs that need a wrapper here: they adapt arguments or
   // results, keep state, or are overridden by BrowserWindow. The rest of the
@@ -178,6 +179,9 @@ class BaseWindow : public gin_helper::TrackableObject<BaseWindow>,
   v8::Local<v8::Value> GetTabbingIdentifier();
   void SetAspectRatio(double aspect_ratio, gin::Arguments* args);
   void PreviewFile(const std::string& path, gin::Arguments* args);
+#if BUILDFLAG(IS_LINUX)
+  void SetWindowTransform(const std::string& transform);
+#endif
 
   // Public getters of NativeWindow.
   v8::Local<v8::Value> GetContentView() const;

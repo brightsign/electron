@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/containers/adapters.h"
 #include "base/memory/ptr_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -35,6 +36,7 @@
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/display/types/display_constants.h"
+#include "ui/views/views_switches.h"
 #include "ui/views/widget/root_view.h"
 #include "ui/views/widget/widget.h"
 
@@ -225,7 +227,15 @@ void NativeWindow::InitFromOptions(const gin_helper::Dictionary& options) {
   }
 
   if (int x, y; options.Get(options::kX, &x) && options.Get(options::kY, &y)) {
-    SetPosition(gfx::Point{x, y});
+    // BrightSign: Use SetBounds with the full rect (including width/height
+    // from options) instead of just SetPosition. CenterWindow in the
+    // NativeWindowViews constructor clamps the window size to the primary
+    // display's work area, which breaks windows spanning multiple displays
+    // (e.g. dual HDMI at 3840x1080). SetPosition only restores the origin
+    // and preserves the clamped size, so we must restore the full bounds.
+    const int w = options.ValueOrDefault(options::kWidth, GetSize().width());
+    const int h = options.ValueOrDefault(options::kHeight, GetSize().height());
+    SetBounds(gfx::Rect(x, y, w, h), false);
 
 #if BUILDFLAG(IS_WIN)
     // FIXME(felixrieseberg): Dirty, dirty workaround for
@@ -250,8 +260,11 @@ void NativeWindow::InitFromOptions(const gin_helper::Dictionary& options) {
   if (double val; options.Get(options::kOpacity, &val))
     SetOpacity(val);
 
-  if (bool val; options.Get(options::kAlwaysOnTop, &val) && val)
-    SetAlwaysOnTop(ui::ZOrderLevel::kFloatingWindow, "floating", 0);
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+          views::switches::kUseFixedZOrdering)) {
+    if (bool val; options.Get(options::kAlwaysOnTop, &val) && val)
+      SetAlwaysOnTop(ui::ZOrderLevel::kFloatingWindow, "floating", 0);
+  }
 
   bool fullscreenable = true;
   bool fullscreen = false;
@@ -753,6 +766,11 @@ void NativeWindow::NotifyWindowMessage(UINT message,
                     l_param);
 }
 #endif
+
+void NativeWindow::NotifyVirtualKeyboardVisibilityChanged(bool is_visible) {
+  for (NativeWindowObserver& observer : observers_)
+    observer.OnVirtualKeyboardVisibilityChanged(is_visible);
+}
 
 namespace {
 

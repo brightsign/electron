@@ -153,6 +153,7 @@ class WebContentsPreferences
   bool webgl_;
   bool enable_preferred_size_mode_;
   bool enable_pinch_zoom_;
+  bool hide_scroll_bars_;
   bool web_security_;
   bool allow_running_insecure_content_;
   bool navigate_on_drag_drop_;
@@ -181,6 +182,8 @@ class WebContentsPreferences
 #if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
   bool spellcheck_;
 #endif
+
+  blink::mojom::WindowTransformType window_transform_type_;
 
   // This is a snapshot of some relevant preferences at the time the renderer
   // was launched.
