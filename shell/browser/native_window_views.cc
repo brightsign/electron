@@ -567,6 +567,49 @@ void NativeWindowViews::SetGTKDarkThemeEnabled(bool use_dark_theme) {
 #endif
 }
 
+#if BUILDFLAG(IS_LINUX)
+void NativeWindowViews::SetWindowTransform(
+    blink::mojom::WindowTransformType transform_type) {
+  const gfx::AcceleratedWidget accelerated_widget = GetAcceleratedWidget();
+  aura::WindowTreeHost* const host =
+      aura::WindowTreeHost::GetForAcceleratedWidget(accelerated_widget);
+
+  gfx::OverlayTransform window_transform = gfx::OVERLAY_TRANSFORM_NONE;
+
+  switch (transform_type) {
+    case blink::mojom::WindowTransformType::kWindowTransformTypeRotate90:
+      window_transform = gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_90;
+      break;
+    case blink::mojom::WindowTransformType::kWindowTransformTypeRotate180:
+      window_transform = gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_180;
+      break;
+    case blink::mojom::WindowTransformType::kWindowTransformTypeRotate270:
+      window_transform = gfx::OVERLAY_TRANSFORM_ROTATE_CLOCKWISE_270;
+      break;
+    case blink::mojom::WindowTransformType::kWindowTransformTypeMirror:
+      window_transform = gfx::OVERLAY_TRANSFORM_FLIP_HORIZONTAL;
+      break;
+    // Since its flip horizontal and rotate 90, it is equivalent to flip
+    // vertical and rotate 270.
+    case blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate90:
+      window_transform = gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_270;
+      break;
+    case blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate180:
+      window_transform = gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL;
+      break;
+    // Since its flip horizontal and rotate 270, it is equivalent to flip
+    // vertical and rotate 90.
+    case blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate270:
+      window_transform = gfx::OVERLAY_TRANSFORM_FLIP_VERTICAL_CLOCKWISE_90;
+      break;
+    default:
+      window_transform = gfx::OVERLAY_TRANSFORM_NONE;
+      break;
+  }
+  host->SetDisplayTransformHint(window_transform);
+}
+#endif
+
 void NativeWindowViews::SetContentView(views::View* view) {
   if (views::View* old_view = content_view()) {
     set_content_view(nullptr);
