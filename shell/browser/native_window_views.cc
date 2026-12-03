@@ -38,6 +38,7 @@
 #include "shell/common/options_switches.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/hit_test.h"
+#include "ui/base/ime/input_method_base.h"
 #include "ui/compositor/compositor.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/insets.h"
@@ -480,9 +481,17 @@ NativeWindowViews::NativeWindowViews(const int32_t base_window_id,
   aura::Window* window = GetNativeWindow();
   if (window)
     window->AddPreTargetHandler(this);
+
+  ui::InputMethod* input_method = widget()->GetInputMethod();
+  if (input_method)
+    input_method->AddObserver(this);
 }
 
 NativeWindowViews::~NativeWindowViews() {
+  // Remove observers.
+  ui::InputMethod* input_method = widget()->GetInputMethod();
+  if (input_method)
+    input_method->RemoveObserver(this);
   widget()->RemoveObserver(this);
 
 #if BUILDFLAG(IS_WIN)
@@ -2004,6 +2013,16 @@ void NativeWindowViews::OnWidgetBoundsChanged(views::Widget* changed_widget,
     NotifyWindowResize();
     widget_size_ = new_bounds.size();
   }
+}
+
+void NativeWindowViews::OnTextInputStateChanged(
+    const ui::TextInputClient* client) {
+  bool should_show = false;
+  if (client) {
+    // Check if virtual keyboard needs to be shown or hidden
+    should_show = client->GetTextInputType() != ui::TEXT_INPUT_TYPE_NONE;
+  }
+  NotifyVirtualKeyboardVisibilityChanged(should_show);
 }
 
 void NativeWindowViews::OnWidgetDestroying(views::Widget* widget) {
