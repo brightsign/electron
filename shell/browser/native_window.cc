@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/containers/adapters.h"
 #include "base/memory/ptr_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -35,6 +36,7 @@
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/display/types/display_constants.h"
+#include "ui/views/views_switches.h"
 #include "ui/views/widget/root_view.h"
 #include "ui/views/widget/widget.h"
 
@@ -250,8 +252,11 @@ void NativeWindow::InitFromOptions(const gin_helper::Dictionary& options) {
   if (double val; options.Get(options::kOpacity, &val))
     SetOpacity(val);
 
-  if (bool val; options.Get(options::kAlwaysOnTop, &val) && val)
-    SetAlwaysOnTop(ui::ZOrderLevel::kFloatingWindow, "floating", 0);
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+          views::switches::kUseFixedZOrdering)) {
+    if (bool val; options.Get(options::kAlwaysOnTop, &val) && val)
+      SetAlwaysOnTop(ui::ZOrderLevel::kFloatingWindow, "floating", 0);
+  }
 
   bool fullscreenable = true;
   bool fullscreen = false;

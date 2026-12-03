@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/task/single_thread_task_runner.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "gin/dictionary.h"
@@ -43,6 +44,7 @@
 #include "shell/common/options_switches.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/rect_f.h"
+#include "ui/views/views_switches.h"
 
 #if BUILDFLAG(IS_MAC)
 #include "shell/browser/api/electron_api_app_shim_host.h"
@@ -528,14 +530,19 @@ void BaseWindow::SetSheetOffset(const double offsetY,
 }
 
 void BaseWindow::SetAlwaysOnTop(bool top, gin::Arguments* args) {
-  std::string level = "floating";
-  int relative_level = 0;
-  args->GetNext(&level);
-  args->GetNext(&relative_level);
+  // Ignore this if fixed Z ordering is enabled via command line switch.
+  // We will keep the one set in Widget::InitParams::EffectiveZOrderLevel.
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+          views::switches::kUseFixedZOrdering)) {
+    std::string level = "floating";
+    int relative_level = 0;
+    args->GetNext(&level);
+    args->GetNext(&relative_level);
 
-  ui::ZOrderLevel z_order =
-      top ? ui::ZOrderLevel::kFloatingWindow : ui::ZOrderLevel::kNormal;
-  window_->SetAlwaysOnTop(z_order, level, relative_level);
+    ui::ZOrderLevel z_order =
+        top ? ui::ZOrderLevel::kFloatingWindow : ui::ZOrderLevel::kNormal;
+    window_->SetAlwaysOnTop(z_order, level, relative_level);
+  }
 }
 
 bool BaseWindow::IsAlwaysOnTop() const {
