@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <120014322+t-bashir-bs@users.noreply.github.com>
+Date: Fri, 3 May 2024 10:25:41 +0100
+Subject: OS-16623 add setopacity to wayland toplevel window
+
+This patch adds a setopacity method to the wayland_toplevel_window class to
+allow the opacity of the window to be set.
+
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+index 203f263a5849390cf7681cc29896faf2156c482a..b5f37108b708be194d3cb57c0023aa29a1416ee5 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -496,6 +496,11 @@ void WaylandToplevelWindow::SizeConstraintsChanged() {
+   SetSizeConstraints();
+ }
+ 
++void WaylandToplevelWindow::SetOpacity(float opacity) {
++  root_surface()->set_opacity(opacity);
++  root_surface()->set_blending(true);
++}
++
+ void WaylandToplevelWindow::SetZOrderLevel(ZOrderLevel order) {
+   // TODO(crbug.com/374244479): Linux/Wayland doesn't support zorder level.
+   // Consider complete removal of that.
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+index 397108d11f3e0af73d281d0a5a9fbeb509101f18..e85f7411e57a47355cd86bbbc1f50794dd048eab 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+@@ -113,6 +113,7 @@ class WaylandToplevelWindow : public WaylandWindow,
+   void SetWindowIcons(const gfx::ImageSkia& window_icon,
+                       const gfx::ImageSkia& app_icon) override;
+   void SizeConstraintsChanged() override;
++  void SetOpacity(float opacity) override;
+   // `SetZOrderLevel()` must be called on `z_order_` in
+   // `SetUpShellIntegration()`.
+   void SetZOrderLevel(ZOrderLevel order) override;
