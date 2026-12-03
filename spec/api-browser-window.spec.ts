@@ -10593,6 +10593,55 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       });
     });
   });
+
+  describe('hideScrollBars webpreference', () => {
+    let w: BrowserWindow;
+
+    afterEach(closeAllWindows);
+
+    it('shows scrollbar by default', async () => {
+      w = new BrowserWindow({ width: 400, height: 400 });
+      const url = `file://${fixtures}/pages/scrollbars.html`;
+      await w.loadURL(url);
+      const { scrollWidth } = await w.webContents.executeJavaScript(
+        '({scrollWidth: window.innerWidth - document.documentElement.clientWidth})'
+      );
+      expect(scrollWidth).toBeGreaterThan(0);
+      const { scrollHeight } = await w.webContents.executeJavaScript(
+        '({scrollHeight: window.innerHeight - document.documentElement.clientHeight})'
+      );
+      expect(scrollHeight).toBeGreaterThan(0);
+    });
+
+    it('shows scrollbar when set to false', async () => {
+      w = new BrowserWindow({ width: 400, height: 400, webPreferences: { hideScrollBars: false } });
+      const url = `file://${fixtures}/pages/scrollbars.html`;
+      await w.loadURL(url);
+      const { scrollWidth } = await w.webContents.executeJavaScript(
+        '({scrollWidth: window.innerWidth - document.documentElement.clientWidth})'
+      );
+      expect(scrollWidth).toBeGreaterThan(0);
+      const { scrollHeight } = await w.webContents.executeJavaScript(
+        '({scrollHeight: window.innerHeight - document.documentElement.clientHeight})'
+      );
+      expect(scrollHeight).toBeGreaterThan(0);
+    });
+
+    it('hides scrollbar when set to true', async () => {
+      w = new BrowserWindow({ width: 400, height: 400, webPreferences: { hideScrollBars: true } });
+      const url = `file://${fixtures}/pages/scrollbars.html`;
+      await w.loadURL(url);
+      const { scrollWidth } = await w.webContents.executeJavaScript(
+        '({scrollWidth: window.innerWidth - document.documentElement.clientWidth})'
+      );
+      expect(scrollWidth).toBe(0);
+      const { scrollHeight } = await w.webContents.executeJavaScript(
+        '({scrollHeight: window.innerHeight - document.documentElement.clientHeight})'
+      );
+      expect(scrollHeight).toBe(0);
+    });
+  });
+
   ifdescribe(process.platform === 'linux')('window rotation', { tags: ['serial'] }, () => {
     const screenSize = screen.getPrimaryDisplay().size;
     const display = screen.getPrimaryDisplay();
