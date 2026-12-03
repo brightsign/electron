@@ -723,7 +723,10 @@ describe('BaseWindow module', () => {
       const w = new BaseWindow({ show: false });
       expect(w.isAlwaysOnTop(), 'isAlwaysOnTop').toBe(false);
       w.setAlwaysOnTop(true);
-      expect(w.isAlwaysOnTop(), 'isAlwaysOnTop').toBe(true);
+      // BRIGHTSIGN: Brightsign doesn't let window to get on top
+      // of everything else. It breaks presentations. Layering is
+      // done with wayland extensions.
+      expect(w.isAlwaysOnTop(), 'isAlwaysOnTop').toBe(false);
       w.setAlwaysOnTop(false);
       expect(w.isAlwaysOnTop(), 'isAlwaysOnTop').toBe(false);
     });
@@ -733,7 +736,10 @@ describe('BaseWindow module', () => {
       const alwaysOnTopChanged = once(w, 'always-on-top-changed') as Promise<[any, boolean]>;
       w.setAlwaysOnTop(true);
       const [, alwaysOnTop] = await alwaysOnTopChanged;
-      expect(alwaysOnTop, 'alwaysOnTop').toBe(true);
+      // BRIGHTSIGN: Brightsign doesn't let window to get on top
+      // of everything else. It breaks presentations. Layering is
+      // done with wayland extensions.
+      expect(alwaysOnTop, 'alwaysOnTop').toBe(false);
     });
   });
 

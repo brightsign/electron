@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <120014322+t-bashir-bs@users.noreply.github.com>
+Date: Fri, 19 Apr 2024 19:01:06 +0100
+Subject: OS-15118: add bs set z order custom feature to wayland
+
+A custom feature has been added to BrightSign Weston server to enable
+a z-index to be set to top level xdg windows.
+This patch adds the functionality into third_party/wayland-protocols and
+chromium ui/ozone/platform/wayland.
+
+diff --git a/third_party/wayland-protocols/BUILD.gn b/third_party/wayland-protocols/BUILD.gn
+index 071994748e51d674e1a8ad65ed083f7204ec10c6..b5251f05482b0be67ac7b2dbe0f4073784800b6e 100644
+--- a/third_party/wayland-protocols/BUILD.gn
++++ b/third_party/wayland-protocols/BUILD.gn
+@@ -11,6 +11,10 @@ wayland_protocol("alpha_compositing_protocol") {
+   sources = [ "unstable/alpha-compositing/alpha-compositing-unstable-v1.xml" ]
+ }
+ 
++wayland_protocol("bs_z_order_protocol") {
++  sources = [ "unstable/bs-z-order/bs-z-order-unstable-v1.xml" ]
++}
++
+ wayland_protocol("color_management_protocol") {
+   sources = [ "src/staging/color-management/color-management-v1.xml" ]
+ }
+diff --git a/third_party/wayland-protocols/unstable/bs-z-order/bs-z-order-unstable-v1.xml b/third_party/wayland-protocols/unstable/bs-z-order/bs-z-order-unstable-v1.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..da7ae7a6e20242d1593d5cfcc4bb41ba16f2e775
+--- /dev/null
++++ b/third_party/wayland-protocols/unstable/bs-z-order/bs-z-order-unstable-v1.xml
+@@ -0,0 +1,14 @@
++<protocol name="bs_z_order">
++
++  <interface name="bs_z_order_v1" version="1">
++    <request name="set_z_index">
++      <arg name="surface" type="object" interface="wl_surface" />
++      <arg name="z_index" type="int" />
++    </request>
++    <request name="set_background_color">
++      <arg name="output" type="object" interface="wl_output" />
++      <arg name="background_color" type="uint" />
++    </request>
++  </interface>
++
++</protocol>
+diff --git a/ui/ozone/platform/wayland/BUILD.gn b/ui/ozone/platform/wayland/BUILD.gn
+index 497cadbb9641f2d88a3001767acaad82e0fc7ba7..0da37efbd66c397c917a2be6172c8fea6ab7e7e4 100644
+--- a/ui/ozone/platform/wayland/BUILD.gn
++++ b/ui/ozone/platform/wayland/BUILD.gn
+@@ -256,6 +256,7 @@ source_set("wayland") {
+     "//third_party/wayland:wayland_egl",
+     "//third_party/wayland:wayland_util",
+     "//third_party/wayland-protocols:alpha_compositing_protocol",
++    "//third_party/wayland-protocols:bs_z_order_protocol",
+     "//third_party/wayland-protocols:color_management_protocol",
+     "//third_party/wayland-protocols:content_type_protocol",
+     "//third_party/wayland-protocols:cursor_shape_protocol",
+diff --git a/ui/ozone/platform/wayland/common/wayland_object.cc b/ui/ozone/platform/wayland/common/wayland_object.cc
+index 390c605ab877bb01f76052ba368b8f7348a634fd..6ac5f1cdffc46241925fef993c0764aec5e7e1dd 100644
+--- a/ui/ozone/platform/wayland/common/wayland_object.cc
++++ b/ui/ozone/platform/wayland/common/wayland_object.cc
+@@ -150,6 +150,7 @@ void (*ObjectTraits<wl_proxy>::deleter)(void*) = &wl_proxy_wrapper_destroy;
+   IMPLEMENT_WAYLAND_OBJECT_TRAITS_WITH_DELETER(TYPE, TYPE##_destroy)
+ 
+ // For convenience, keep aphabetical order in this list.
++IMPLEMENT_WAYLAND_OBJECT_TRAITS(bs_z_order_v1)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(ext_idle_notifier_v1)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(ext_idle_notification_v1)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(gtk_primary_selection_device)
+diff --git a/ui/ozone/platform/wayland/common/wayland_object.h b/ui/ozone/platform/wayland/common/wayland_object.h
+index 1a9ecbee53d5728b1c7895113becd7d3422d96c5..12534609ce2857c3c38aac714565b1b4389988a0 100644
+--- a/ui/ozone/platform/wayland/common/wayland_object.h
++++ b/ui/ozone/platform/wayland/common/wayland_object.h
+@@ -6,6 +6,7 @@
+ #define UI_OZONE_PLATFORM_WAYLAND_COMMON_WAYLAND_OBJECT_H_
+ 
+ #include <memory>
++#include <bs-z-order-unstable-v1-client-protocol.h>
+ 
+ #include "base/check.h"
+ #include "ui/ozone/platform/wayland/common/wayland.h"
+@@ -103,6 +104,7 @@ bool CanBind(const std::string& interface,
+   }  // namespace wl
+ 
+ // For convenience, keep aphabetical order in this list.
++DECLARE_WAYLAND_OBJECT_TRAITS(bs_z_order_v1)
+ DECLARE_WAYLAND_OBJECT_TRAITS(ext_idle_notifier_v1)
+ DECLARE_WAYLAND_OBJECT_TRAITS(ext_idle_notification_v1)
+ DECLARE_WAYLAND_OBJECT_TRAITS(gtk_primary_selection_device)
+diff --git a/ui/ozone/platform/wayland/host/wayland_connection.cc b/ui/ozone/platform/wayland/host/wayland_connection.cc
+index c9efd828a46dd194eb6a62b993ad49b348273a30..570dd80558f4cf83af0505d6c2b113d7ba85e868 100644
+--- a/ui/ozone/platform/wayland/host/wayland_connection.cc
++++ b/ui/ozone/platform/wayland/host/wayland_connection.cc
+@@ -8,6 +8,7 @@
+ #include <extended-drag-unstable-v1-client-protocol.h>
+ #include <presentation-time-client-protocol.h>
+ #include <xdg-shell-client-protocol.h>
++#include <bs-z-order-unstable-v1-client-protocol.h>
+ 
+ #include <cstdint>
+ 
+@@ -81,6 +82,7 @@ namespace {
+ // The maximum supported versions for a given interface.
+ // The version bound will be the minimum of the value and the version
+ // advertised by the server.
++constexpr uint32_t kMaxBsZOrderVersion = 1;
+ constexpr uint32_t kMaxCompositorVersion = 4;
+ constexpr uint32_t kMaxKeyboardExtensionVersion = 2;
+ constexpr uint32_t kMaxXdgShellVersion = 6;
+@@ -582,7 +584,7 @@ void WaylandConnection::OnGlobal(void* data,
+                                  uint32_t version) {
+   auto* self = static_cast<WaylandConnection*>(data);
+   CHECK(self, base::NotFatalUntil::M163);
+-  self->HandleGlobal(registry, name, interface, version);
++  self->HandleGlobal(data, registry, name, interface, version);
+ }
+ 
+ // static
+@@ -630,13 +632,24 @@ void WaylandConnection::OnClockId(void* data,
+   connection->presentation_clk_id_ = clk_id;
+ }
+ 
+-void WaylandConnection::HandleGlobal(wl_registry* registry,
++void WaylandConnection::HandleGlobal(void* data,
++                                     wl_registry* registry,
+                                      uint32_t name,
+                                      const char* interface,
+                                      uint32_t version) {
++  auto* connection = static_cast<WaylandConnection*>(data);
++
+   auto factory_it = global_object_factories_.find(interface);
+   if (factory_it != global_object_factories_.end()) {
+     (*factory_it->second)(this, registry, name, interface, version);
++  } else if (!connection->bs_z_order_v1_ &&
++             UNSAFE_TODO(strcmp(interface, "bs_z_order_v1")) == 0) {
++    connection->bs_z_order_v1_ = wl::Bind<bs_z_order_v1>(
++        registry, name, std::min(version, kMaxBsZOrderVersion));
++    if (!connection->bs_z_order_v1_) {
++      LOG(ERROR) << "Failed to bind to bs_z_order_v1 global";
++      return;
++    }
+   } else if (!compositor_ &&
+              UNSAFE_TODO(strcmp(interface, "wl_compositor")) == 0) {
+     compositor_ = wl::Bind<wl_compositor>(
+diff --git a/ui/ozone/platform/wayland/host/wayland_connection.h b/ui/ozone/platform/wayland/host/wayland_connection.h
+index 3eb4d8327e09c920e7881f19903d0d3320d6f671..369f186dfd36003622ed5bf4f2c06d8f22845ca7 100644
+--- a/ui/ozone/platform/wayland/host/wayland_connection.h
++++ b/ui/ozone/platform/wayland/host/wayland_connection.h
+@@ -92,6 +92,8 @@ class WaylandConnection {
+   // error. Called by WaylandEventWatcher.
+   void SetShutdownCb(base::OnceCallback<void()> shutdown_cb);
+ 
++  bs_z_order_v1* bs_z_order() const { return bs_z_order_v1_.get(); }
++
+   wl_compositor* compositor() const { return compositor_.get(); }
+   // The server version of the compositor interface (might be higher than the
+   // version binded).
+@@ -396,7 +398,8 @@ class WaylandConnection {
+                         wp_presentation* presentation,
+                         uint32_t clk_id);
+ 
+-  void HandleGlobal(wl_registry* registry,
++  void HandleGlobal(void* data,
++                    wl_registry* registry,
+                     uint32_t name,
+                     const char* interface,
+                     uint32_t version);
+@@ -404,6 +407,7 @@ class WaylandConnection {
+   base::flat_map<std::string, wl::GlobalObjectFactory> global_object_factories_;
+ 
+   uint32_t compositor_version_ = 0;
++  wl::Object<bs_z_order_v1> bs_z_order_v1_;
+   wl::Object<wl_display> display_;
+   // `event_queue_` must be declared before `wrapped_display_`, so that the
+   // latter is destroyed first. This prevents libwayland warnings about the
+diff --git a/ui/ozone/platform/wayland/host/xdg_toplevel.cc b/ui/ozone/platform/wayland/host/xdg_toplevel.cc
+index 003beaee5871a531d80d0746746082e98211e064..5c5c12f37524a4b383ee29d40c6d04896e8b7f71 100644
+--- a/ui/ozone/platform/wayland/host/xdg_toplevel.cc
++++ b/ui/ozone/platform/wayland/host/xdg_toplevel.cc
+@@ -397,4 +397,10 @@ void XdgToplevel::SetIcon(const gfx::ImageSkia& icon) {
+   xdg_toplevel_icon_v1_destroy(xdg_icon);
+ }
+ 
++void XdgToplevel::SetZOrder(ZOrderLevel z_order) {
++  if (connection()->bs_z_order()) {
++    // The z-index we get if we are using xdg on a BS device is an absolute value.
++    bs_z_order_v1_set_z_index(connection()->bs_z_order(), window()->root_surface()->surface(), (int)z_order);
++  }
++}
+ }  // namespace ui
+diff --git a/ui/ozone/platform/wayland/host/xdg_toplevel.h b/ui/ozone/platform/wayland/host/xdg_toplevel.h
+index 9dbbbd96f0a13d213c55aa112ea5d77e3910b312..1c6efcd01195f3c5e1efa3405226da87c8e1ea2a 100644
+--- a/ui/ozone/platform/wayland/host/xdg_toplevel.h
++++ b/ui/ozone/platform/wayland/host/xdg_toplevel.h
+@@ -12,6 +12,7 @@
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "ui/base/ui_base_types.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/image/image_skia.h"
+ #include "ui/ozone/platform/wayland/common/wayland_object.h"
+@@ -57,6 +58,7 @@ class XdgToplevel {
+   void SetDecoration(DecorationMode decoration);
+   void SetSystemModal(bool modal);
+   void SetIcon(const gfx::ImageSkia& icon);
++  void SetZOrder(ZOrderLevel z_order);
+ 
+   struct xdg_surface* xdg_surface() const { return xdg_surface_->wl_object(); }
+   struct xdg_toplevel* wl_object() const { return xdg_toplevel_.get(); }
