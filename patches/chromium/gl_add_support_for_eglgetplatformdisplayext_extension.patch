@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caner Altinbasak <caltinbasak@brightsign.biz>
+Date: Mon, 21 Oct 2024 14:57:01 +0100
+Subject: gl: Add support for eglGetPlatformDisplayExt extension
+
+This change is needed for Thor platform which requires eglGetPlatformDisplayExt
+for wayland backend
+
+diff --git a/ui/gl/egl_bindings_autogen_mock.cc b/ui/gl/egl_bindings_autogen_mock.cc
+index b02a1c3a8c64f336245869b8dd3640894899f249..3a654acf23c9b01d7f091426624ad79cdded5b3b 100644
+--- a/ui/gl/egl_bindings_autogen_mock.cc
++++ b/ui/gl/egl_bindings_autogen_mock.cc
+@@ -416,6 +416,15 @@ MockEGLInterface::Mock_eglGetPlatformDisplay(EGLenum platform,
+   return interface_->GetPlatformDisplay(platform, native_display, attrib_list);
+ }
+ 
++EGLDisplay GL_BINDING_CALL
++MockEGLInterface::Mock_eglGetPlatformDisplayEXT(EGLenum platform,
++                                                void* native_display,
++                                                const EGLAttrib* attrib_list) {
++  MakeEglMockFunctionUnique("eglGetPlatformDisplayEXT");
++  return interface_->GetPlatformDisplayEXT(platform, native_display,
++                                           attrib_list);
++}
++
+ __eglMustCastToProperFunctionPointerType GL_BINDING_CALL
+ MockEGLInterface::Mock_eglGetProcAddress(const char* procname) {
+   MakeEglMockFunctionUnique("eglGetProcAddress");
+@@ -939,6 +948,9 @@ MockEGLInterface::GetGLProcAddress(const char* name) {
+         Mock_eglGetNextFrameIdANDROID);
+   if (name_view == "eglGetPlatformDisplay")
+     return reinterpret_cast<GLFunctionPointerType>(Mock_eglGetPlatformDisplay);
++  if (name_view == "eglGetPlatformDisplayEXT")
++    return reinterpret_cast<GLFunctionPointerType>(
++        Mock_eglGetPlatformDisplayEXT);
+   if (name_view == "eglGetProcAddress")
+     return reinterpret_cast<GLFunctionPointerType>(Mock_eglGetProcAddress);
+   if (name_view == "eglGetSyncAttrib")
+diff --git a/ui/gl/egl_bindings_autogen_mock.h b/ui/gl/egl_bindings_autogen_mock.h
+index 98f389b28bb3f078418dbf31a948292ea418033c..d28a71024fb64fa4ae0bbb128cd04a750239ec8a 100644
+--- a/ui/gl/egl_bindings_autogen_mock.h
++++ b/ui/gl/egl_bindings_autogen_mock.h
+@@ -181,6 +181,10 @@ static EGLDisplay GL_BINDING_CALL
+ Mock_eglGetPlatformDisplay(EGLenum platform,
+                            void* native_display,
+                            const EGLAttrib* attrib_list);
++static EGLDisplay GL_BINDING_CALL
++Mock_eglGetPlatformDisplayEXT(EGLenum platform,
++                              void* native_display,
++                              const EGLAttrib* attrib_list);
+ static __eglMustCastToProperFunctionPointerType GL_BINDING_CALL
+ Mock_eglGetProcAddress(const char* procname);
+ static EGLBoolean GL_BINDING_CALL Mock_eglGetSyncAttrib(EGLDisplay dpy,
+diff --git a/ui/gl/generate_bindings.py b/ui/gl/generate_bindings.py
+index d34dc30ebec8bd122a84660884e83f9811f07f73..aeab5a81ac7792876e90314d0c3a9b495020a481 100755
+--- a/ui/gl/generate_bindings.py
++++ b/ui/gl/generate_bindings.py
+@@ -3364,6 +3364,20 @@ EGL_FUNCTIONS = [
+     'arguments': 'EGLenum platform, void* native_display, '
+     'const EGLAttrib* attrib_list',
+   },
++  {
++    'return_type': 'EGLDisplay',
++    'versions': [
++      {
++        'name': 'eglGetPlatformDisplayEXT',
++        'client_extensions': [
++          'EGL_EXT_platform_wayland',
++          'EGL_KHR_platform_wayland',
++        ],
++      }
++    ],
++    'arguments': 'EGLenum platform, void* native_display, '
++    'const EGLAttrib* attrib_list',
++  },
+   {
+     'return_type': '__eglMustCastToProperFunctionPointerType',
+     'names': ['eglGetProcAddress'],
+diff --git a/ui/gl/gl_bindings_api_autogen_egl.h b/ui/gl/gl_bindings_api_autogen_egl.h
+index 7d97d34138b380be2ae6cb39a45e053da2d6a394..3bc94751f53fdd386555a057c3a26b377d51a7ae 100644
+--- a/ui/gl/gl_bindings_api_autogen_egl.h
++++ b/ui/gl/gl_bindings_api_autogen_egl.h
+@@ -154,6 +154,9 @@ EGLBoolean eglGetNextFrameIdANDROIDFn(EGLDisplay dpy,
+ EGLDisplay eglGetPlatformDisplayFn(EGLenum platform,
+                                    void* native_display,
+                                    const EGLAttrib* attrib_list) override;
++EGLDisplay eglGetPlatformDisplayEXTFn(EGLenum platform,
++                                      void* native_display,
++                                      const EGLAttrib* attrib_list) override;
+ __eglMustCastToProperFunctionPointerType eglGetProcAddressFn(
+     const char* procname) override;
+ EGLBoolean eglGetSyncAttribFn(EGLDisplay dpy,
+diff --git a/ui/gl/gl_bindings_autogen_egl.cc b/ui/gl/gl_bindings_autogen_egl.cc
+index 3aef55644a83a0d368929cb259169cf750e6fc7b..574ec53d644927b15a9cd4d8bc32d0609990e08c 100644
+--- a/ui/gl/gl_bindings_autogen_egl.cc
++++ b/ui/gl/gl_bindings_autogen_egl.cc
+@@ -140,6 +140,9 @@ void DriverEGL::InitializeStaticBindings(
+           get_proc_address("eglGetNextFrameIdANDROID"));
+   fn.eglGetPlatformDisplayFn = reinterpret_cast<eglGetPlatformDisplayProc>(
+       get_proc_address("eglGetPlatformDisplay"));
++  fn.eglGetPlatformDisplayEXTFn =
++      reinterpret_cast<eglGetPlatformDisplayEXTProc>(
++          get_proc_address("eglGetPlatformDisplayEXT"));
+   fn.eglGetProcAddressFn = reinterpret_cast<eglGetProcAddressProc>(
+       get_proc_address("eglGetProcAddress"));
+   fn.eglGetSyncAttribFn = reinterpret_cast<eglGetSyncAttribProc>(
+@@ -305,9 +308,13 @@ void ClientExtensionsEGL::InitializeClientExtensionSettings() {
+       gfx::HasExtension(extensions, "EGL_EXT_platform_base");
+   b_EGL_EXT_platform_device =
+       gfx::HasExtension(extensions, "EGL_EXT_platform_device");
++  b_EGL_EXT_platform_wayland =
++      gfx::HasExtension(extensions, "EGL_EXT_platform_wayland");
+   b_EGL_KHR_debug = gfx::HasExtension(extensions, "EGL_KHR_debug");
+   b_EGL_KHR_platform_gbm =
+       gfx::HasExtension(extensions, "EGL_KHR_platform_gbm");
++  b_EGL_KHR_platform_wayland =
++      gfx::HasExtension(extensions, "EGL_KHR_platform_wayland");
+   b_EGL_MESA_platform_surfaceless =
+       gfx::HasExtension(extensions, "EGL_MESA_platform_surfaceless");
+ }
+@@ -752,6 +759,14 @@ EGLDisplay EGLApiBase::eglGetPlatformDisplayFn(EGLenum platform,
+                                              attrib_list);
+ }
+ 
++EGLDisplay EGLApiBase::eglGetPlatformDisplayEXTFn(
++    EGLenum platform,
++    void* native_display,
++    const EGLAttrib* attrib_list) {
++  return driver_->fn.eglGetPlatformDisplayEXTFn(platform, native_display,
++                                                attrib_list);
++}
++
+ __eglMustCastToProperFunctionPointerType EGLApiBase::eglGetProcAddressFn(
+     const char* procname) {
+   return driver_->fn.eglGetProcAddressFn(procname);
+@@ -1431,6 +1446,15 @@ EGLDisplay TraceEGLApi::eglGetPlatformDisplayFn(EGLenum platform,
+                                            attrib_list);
+ }
+ 
++EGLDisplay TraceEGLApi::eglGetPlatformDisplayEXTFn(
++    EGLenum platform,
++    void* native_display,
++    const EGLAttrib* attrib_list) {
++  TRACE_EVENT_BINARY_EFFICIENT0("gpu", "TraceEGLAPI::eglGetPlatformDisplayEXT");
++  return egl_api_->eglGetPlatformDisplayEXTFn(platform, native_display,
++                                              attrib_list);
++}
++
+ __eglMustCastToProperFunctionPointerType TraceEGLApi::eglGetProcAddressFn(
+     const char* procname) {
+   TRACE_EVENT_BINARY_EFFICIENT0("gpu", "TraceEGLAPI::eglGetProcAddress");
+@@ -2342,6 +2366,19 @@ EGLDisplay LogEGLApi::eglGetPlatformDisplayFn(EGLenum platform,
+   return result;
+ }
+ 
++EGLDisplay LogEGLApi::eglGetPlatformDisplayEXTFn(EGLenum platform,
++                                                 void* native_display,
++                                                 const EGLAttrib* attrib_list) {
++  GL_SERVICE_LOG("eglGetPlatformDisplayEXT"
++                 << "(" << platform << ", "
++                 << static_cast<const void*>(native_display) << ", "
++                 << static_cast<const void*>(attrib_list) << ")");
++  EGLDisplay result = egl_api_->eglGetPlatformDisplayEXTFn(
++      platform, native_display, attrib_list);
++  GL_SERVICE_LOG("GL_RESULT: " << result);
++  return result;
++}
++
+ __eglMustCastToProperFunctionPointerType LogEGLApi::eglGetProcAddressFn(
+     const char* procname) {
+   GL_SERVICE_LOG("eglGetProcAddress" << "(" << procname << ")");
+diff --git a/ui/gl/gl_bindings_autogen_egl.h b/ui/gl/gl_bindings_autogen_egl.h
+index 019357a28504d0701a6126f54e2794dcbb15610b..d2e418742da07697b7fe031f385c34f53ea48909 100644
+--- a/ui/gl/gl_bindings_autogen_egl.h
++++ b/ui/gl/gl_bindings_autogen_egl.h
+@@ -194,6 +194,10 @@ typedef EGLDisplay(GL_BINDING_CALL* eglGetPlatformDisplayProc)(
+     EGLenum platform,
+     void* native_display,
+     const EGLAttrib* attrib_list);
++typedef EGLDisplay(GL_BINDING_CALL* eglGetPlatformDisplayEXTProc)(
++    EGLenum platform,
++    void* native_display,
++    const EGLAttrib* attrib_list);
+ typedef __eglMustCastToProperFunctionPointerType(
+     GL_BINDING_CALL* eglGetProcAddressProc)(const char* procname);
+ typedef EGLBoolean(GL_BINDING_CALL* eglGetSyncAttribProc)(EGLDisplay dpy,
+@@ -382,8 +386,10 @@ struct GL_EXPORT ClientExtensionsEGL {
+   bool b_EGL_EXT_device_query;
+   bool b_EGL_EXT_platform_base;
+   bool b_EGL_EXT_platform_device;
++  bool b_EGL_EXT_platform_wayland;
+   bool b_EGL_KHR_debug;
+   bool b_EGL_KHR_platform_gbm;
++  bool b_EGL_KHR_platform_wayland;
+   bool b_EGL_MESA_platform_surfaceless;
+ 
+   void InitializeClientExtensionSettings();
+@@ -516,6 +522,7 @@ struct ProcsEGL {
+   eglGetNativeClientBufferANDROIDProc eglGetNativeClientBufferANDROIDFn;
+   eglGetNextFrameIdANDROIDProc eglGetNextFrameIdANDROIDFn;
+   eglGetPlatformDisplayProc eglGetPlatformDisplayFn;
++  eglGetPlatformDisplayEXTProc eglGetPlatformDisplayEXTFn;
+   eglGetProcAddressProc eglGetProcAddressFn;
+   eglGetSyncAttribProc eglGetSyncAttribFn;
+   eglGetSyncAttribKHRProc eglGetSyncAttribKHRFn;
+@@ -732,6 +739,10 @@ class GL_EXPORT EGLApi {
+   virtual EGLDisplay eglGetPlatformDisplayFn(EGLenum platform,
+                                              void* native_display,
+                                              const EGLAttrib* attrib_list) = 0;
++  virtual EGLDisplay eglGetPlatformDisplayEXTFn(
++      EGLenum platform,
++      void* native_display,
++      const EGLAttrib* attrib_list) = 0;
+   virtual __eglMustCastToProperFunctionPointerType eglGetProcAddressFn(
+       const char* procname) = 0;
+   virtual EGLBoolean eglGetSyncAttribFn(EGLDisplay dpy,
+@@ -950,6 +961,8 @@ class GL_EXPORT EGLApi {
+   ::gl::g_current_egl_context->eglGetNextFrameIdANDROIDFn
+ #define eglGetPlatformDisplay \
+   ::gl::g_current_egl_context->eglGetPlatformDisplayFn
++#define eglGetPlatformDisplayEXT \
++  ::gl::g_current_egl_context->eglGetPlatformDisplayEXTFn
+ #define eglGetProcAddress ::gl::g_current_egl_context->eglGetProcAddressFn
+ #define eglGetSyncAttrib ::gl::g_current_egl_context->eglGetSyncAttribFn
+ #define eglGetSyncAttribKHR ::gl::g_current_egl_context->eglGetSyncAttribKHRFn
+diff --git a/ui/gl/gl_display.cc b/ui/gl/gl_display.cc
+index 171d4870a79b90915a89bd5e9c1c0bd9314f196b..4d53d4bd18825046eaf0163f252025d8817b6772 100644
+--- a/ui/gl/gl_display.cc
++++ b/ui/gl/gl_display.cc
+@@ -153,7 +153,12 @@ EGLDisplay GetDisplayFromType(
+   switch (display_type) {
+     case DEFAULT:
+     case SWIFT_SHADER: {
+-      if (native_display.GetPlatform() != 0) {
++      if (g_driver_egl.client_ext.b_EGL_EXT_platform_wayland ||
++          g_driver_egl.client_ext.b_EGL_KHR_platform_wayland) {
++        return eglGetPlatformDisplayEXT(EGL_PLATFORM_WAYLAND_KHR,
++                                        reinterpret_cast<void*>(display),
++                                        nullptr);
++      } else if (native_display.GetPlatform() != 0) {
+         return eglGetPlatformDisplay(native_display.GetPlatform(),
+                                      reinterpret_cast<void*>(display), nullptr);
+       }
+diff --git a/ui/gl/gl_mock_autogen_egl.h b/ui/gl/gl_mock_autogen_egl.h
+index 83f745c84dfe93778d6869da8c34904bb22265d6..7686347d94a52c9375375b90b91adc64c40ff1e5 100644
+--- a/ui/gl/gl_mock_autogen_egl.h
++++ b/ui/gl/gl_mock_autogen_egl.h
+@@ -169,6 +169,10 @@ MOCK_METHOD3(GetPlatformDisplay,
+              EGLDisplay(EGLenum platform,
+                         void* native_display,
+                         const EGLAttrib* attrib_list));
++MOCK_METHOD3(GetPlatformDisplayEXT,
++             EGLDisplay(EGLenum platform,
++                        void* native_display,
++                        const EGLAttrib* attrib_list));
+ MOCK_METHOD1(GetProcAddress,
+              __eglMustCastToProperFunctionPointerType(const char* procname));
+ MOCK_METHOD4(GetSyncAttrib,
