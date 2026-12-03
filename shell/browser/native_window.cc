@@ -754,6 +754,11 @@ void NativeWindow::NotifyWindowMessage(UINT message,
 }
 #endif
 
+void NativeWindow::NotifyVirtualKeyboardVisibilityChanged(bool is_visible) {
+  for (NativeWindowObserver& observer : observers_)
+    observer.OnVirtualKeyboardVisibilityChanged(is_visible);
+}
+
 namespace {
 
 // The provider whose view is frontmost at |point|, which is in |view|'s

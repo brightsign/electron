@@ -131,6 +131,7 @@ class BaseWindow : public gin_helper::TrackableObject<BaseWindow>,
 #if BUILDFLAG(IS_WIN)
   void OnWindowMessage(UINT message, WPARAM w_param, LPARAM l_param) override;
 #endif
+  void OnVirtualKeyboardVisibilityChanged(bool is_visible) override;
 
   // The NativeWindow APIs that need a wrapper here: they adapt arguments or
   // results, keep state, or are overridden by BrowserWindow. The rest of the

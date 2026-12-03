@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caner Altinbasak <cal@brightsign.biz>
+Date: Wed, 26 Feb 2025 10:30:13 +0000
+Subject: fix(wayland): keyboard and focus changes
+
+Track keyboard focus OS-18548
+We have disabled focus tracking in Weston. Weston no longer calls
+back to Electron for focus updates. Modified WaylandWindowManager
+and WaylandWindow to track the focused window and send key events
+to the focused window.
+
+Always dispatch KeyEvent OS-18589
+In the case where topmost window is unfocusable, event target is empty.
+This causes event to be swallowed here. Windows itself know if they are
+focused or not and ignore the event if they are not focused. Pass key
+events to all windows and let windows decide if they want to handle it
+or not.
+
+Focus on newly created widget OS-18791
+
+Electron no longer receives focus widget update callback
+from Weston, and it tracks its own focus. Weston's default
+behaviour is to focus a widget when it is first created.
+
+Our focus tracking was differing from Weston's default
+behaviour and we have applications which depend on the
+default behaviour. Focus on widget in Initialize call
+to mimic Weston's behaviour.
+
+Weston doesn't have a concept of "non-focusable". Only
+difference is, we don't focus on "non-focusable" widgets.
+
+diff --git a/ui/ozone/platform/wayland/host/wayland_window.cc b/ui/ozone/platform/wayland/host/wayland_window.cc
+index bf02ee75e1b7fde82b89c2c5eda0b96e6835b95c..bc5272e260e54c5fe952621b82e079faf50559a4 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window.cc
+@@ -924,6 +924,16 @@ bool WaylandWindow::CanDispatchEvent(const PlatformEvent& event) {
+ uint32_t WaylandWindow::DispatchEvent(const PlatformEvent& native_event) {
+   Event* event = static_cast<Event*>(native_event);
+ 
++  if (event->IsMouseEvent()) {
++    // If it is mouse button event, set window as keyboard grabber.
++    if (event->AsMouseEvent()->IsAnyButton() && activatable_) {
++      connection_->window_manager()->GrabKeyboardEvents(this);
++    }
++  } else if (event->IsTouchEvent() && activatable_) {
++    // If it is touch event, set window as keyboard grabber.
++    connection_->window_manager()->GrabKeyboardEvents(this);
++  }
++
+   if (event->IsLocatedEvent()) {
+     auto* event_grabber =
+         connection_->window_manager()->located_events_grabber();
+@@ -989,6 +999,9 @@ bool WaylandWindow::CanAcceptEvent(const Event& event) {
+     CHECK(event.target(), base::NotFatalUntil::M163);
+   }
+ #endif
++  if(event.IsKeyEvent()) {
++    return true;
++  }
+   return this == event.target();
+ }
+ 
+@@ -1216,6 +1229,10 @@ bool WaylandWindow::Initialize(PlatformWindowInitProperties properties) {
+   state.geometry_size_dip = BoundsSizeToGeometrySizeDIP(
+       state.bounds_dip.size(), state.window_state, state.ui_scale);
+ 
++  if (activatable_) {
++    connection_->window_manager()->GrabKeyboardEvents(this);
++  }
++
+   applied_state_ = state;
+   latched_state_ = state;
+ 
+diff --git a/ui/ozone/platform/wayland/host/wayland_window.h b/ui/ozone/platform/wayland/host/wayland_window.h
+index 3f8bab9f44a34a30d9d06720ec5db4b83f4ed148..91e8884106e4c147798bf2e06105860b0e615581 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window.h
++++ b/ui/ozone/platform/wayland/host/wayland_window.h
+@@ -827,6 +827,8 @@ class WaylandWindow : public PlatformWindow,
+ 
+   base::OnceClosure drag_loop_quit_closure_;
+ 
++  bool activatable_ = false;
++
+ #if DCHECK_IS_ON()
+   bool disable_null_target_dcheck_for_test_ = false;
+ #endif
+diff --git a/ui/ozone/platform/wayland/host/wayland_window_manager.cc b/ui/ozone/platform/wayland/host/wayland_window_manager.cc
+index e53967a0596975b6a41fe07b57af48b874e8addd..b43e5ff965c883c2bd09daa0e0e97882a8619842 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window_manager.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window_manager.cc
+@@ -14,6 +14,7 @@
+ #include "ui/ozone/platform/wayland/host/wayland_window.h"
+ #include "ui/ozone/platform/wayland/host/wayland_window_drag_controller.h"
+ #include "ui/ozone/platform/wayland/host/wayland_window_observer.h"
++#include "wayland_window_manager.h"
+ 
+ namespace ui {
+ 
+@@ -85,6 +86,7 @@ void WaylandWindowManager::GrabLocatedEvents(WaylandWindow* window) {
+   located_events_grabber_ = window;
+   if (old_grabber)
+     old_grabber->OnWindowLostCapture();
++
+ }
+ 
+ void WaylandWindowManager::UngrabLocatedEvents(WaylandWindow* window) {
+@@ -94,6 +96,15 @@ void WaylandWindowManager::UngrabLocatedEvents(WaylandWindow* window) {
+   old_grabber->OnWindowLostCapture();
+ }
+ 
++void WaylandWindowManager::GrabKeyboardEvents(WaylandWindow* window) {
++  keyboard_events_grabber_ = window;
++}
++
++void WaylandWindowManager::UngrabKeyboardEvents(WaylandWindow* window) {
++  if (keyboard_events_grabber_ == window)
++    keyboard_events_grabber_ = nullptr;
++}
++
+ WaylandWindow* WaylandWindowManager::GetWindow(
+     gfx::AcceleratedWidget widget) const {
+   auto it = window_map_.find(widget);
+diff --git a/ui/ozone/platform/wayland/host/wayland_window_manager.h b/ui/ozone/platform/wayland/host/wayland_window_manager.h
+index 5568396d2d0a06edfd142f292dc6883415e14b8b..dfb926c4114c3f0d422ca8af32dc11455a0a4788 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window_manager.h
++++ b/ui/ozone/platform/wayland/host/wayland_window_manager.h
+@@ -57,6 +57,14 @@ class WaylandWindowManager {
+     return located_events_grabber_;
+   }
+ 
++  void GrabKeyboardEvents(WaylandWindow* event_grabber);
++  void UngrabKeyboardEvents(WaylandWindow* event_grabber);
++
++  // Returns the keyboard event grabber.
++  WaylandWindow* keyboard_events_grabber() const {
++    return keyboard_events_grabber_;
++  }
++
+   // Returns a window found by |widget|.
+   WaylandWindow* GetWindow(gfx::AcceleratedWidget widget) const;
+ 
+@@ -167,6 +175,7 @@ class WaylandWindowManager {
+   std::unique_ptr<WaylandSubsurface> subsurface_recycle_cache_;
+ 
+   raw_ptr<WaylandWindow> located_events_grabber_ = nullptr;
++  raw_ptr<WaylandWindow, DanglingUntriaged> keyboard_events_grabber_ = nullptr;
+ 
+   // Stores strictly monotonically increasing counter for allocating unique
+   // AccelerateWidgets.
