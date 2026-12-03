@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <tbashir@brightsign.biz>
+Date: Thu, 11 May 2023 17:53:08 +0100
+Subject: OS-14339: BrightSign change to pass window boundary x and y offsets
+ to SetGeometry
+
+Patch to set the x & y offsets from the window bounds in the SetWindowGeometry call.
+This ensures that the offsets are passed to the Wayland compositor through the
+xdg_surface_set_window_geometry call. This is because we don't support aura shell
+and hence cannot use RequestWindowBounds calls to set the offset.
+Some BrightSign customers create windows with zero width and height bounds;
+upstream's BoundsSizeToGeometrySizeDIP() now keeps the geometry at least 1x1,
+so the patch no longer needs its own size check.
+
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+index 0b1bd4d3ef7069915b8329de414c5804330ff065..203f263a5849390cf7681cc29896faf2156c482a 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -957,8 +957,14 @@ void WaylandToplevelWindow::SetWindowGeometry(
+   // insets, and is never empty. The insets are in UI DIP, so the origin must be
+   // scaled by `ui_scale`.
+   last_sent_geometry_size_dip_ = state.geometry_size_dip;
+-  xdg_toplevel_->SetWindowGeometry(gfx::Rect(
+-      GetWindowGeometryOriginInWaylandDIP(state), state.geometry_size_dip));
++
++  // BrightSign modification to set the x & y offsets from the window bounds
++  // in the SetWindowGeometry call. This is because we don't support aura shell
++  // and hence cannot use RequestWindowBounds calls to set the offset.
++  // BoundsSizeToGeometrySizeDIP() keeps the size at least 1x1, which covers
++  // BrightSign windows created with zero width or height.
++  xdg_toplevel_->SetWindowGeometry(
++      gfx::Rect(GetBoundsInDIP().origin(), state.geometry_size_dip));
+ }
+ 
+ void WaylandToplevelWindow::AckConfigure(uint32_t serial) {
