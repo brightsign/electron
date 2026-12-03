@@ -1,0 +1,421 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caner Altinbasak <cal@brightsign.biz>
+Date: Tue, 7 Apr 2026 16:10:19 +0100
+Subject: fix(wayland): Use surface activation control protocol for unfocusable
+ windows
+
+Instead of manually tracking keyboard focus with GrabKeyboardEvents
+(which was reverted due to regressions), use the Weston-side
+zwp_surface_activation_control_v1 protocol to tell the compositor
+that non-activatable surfaces should not steal keyboard focus.
+
+When a WaylandWindow is created with activatable=false, we now:
+1. Bind to zwp_surface_activation_control_manager_v1 in WaylandConnection
+2. Get an activation control object for the surface
+3. Call set_no_activate on it
+
+This prevents Weston from sending wl_keyboard.leave to the previously
+focused window when an unfocusable window is clicked, so physical
+keyboard input continues working alongside virtual keyboard windows.
+
+Also cleans up the orphaned GrabKeyboardEvents/UngrabKeyboardEvents
+code from the previous workaround.
+
+diff --git a/third_party/wayland-protocols/BUILD.gn b/third_party/wayland-protocols/BUILD.gn
+index b5251f05482b0be67ac7b2dbe0f4073784800b6e..a2794fcce2d3816d54951023b52bc72e10817dbd 100644
+--- a/third_party/wayland-protocols/BUILD.gn
++++ b/third_party/wayland-protocols/BUILD.gn
+@@ -15,6 +15,10 @@ wayland_protocol("bs_z_order_protocol") {
+   sources = [ "unstable/bs-z-order/bs-z-order-unstable-v1.xml" ]
+ }
+ 
++wayland_protocol("surface_activation_protocol") {
++  sources = [ "unstable/surface-activation/surface-activation-unstable-v1.xml" ]
++}
++
+ wayland_protocol("color_management_protocol") {
+   sources = [ "src/staging/color-management/color-management-v1.xml" ]
+ }
+diff --git a/third_party/wayland-protocols/unstable/surface-activation/surface-activation-unstable-v1.xml b/third_party/wayland-protocols/unstable/surface-activation/surface-activation-unstable-v1.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..c55fcaa6d4b19217b94957b1e569df5bc0994a5b
+--- /dev/null
++++ b/third_party/wayland-protocols/unstable/surface-activation/surface-activation-unstable-v1.xml
+@@ -0,0 +1,100 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="surface_activation_unstable_v1">
++  <copyright>
++    Copyright © 2025 BrightSign LLC
++
++    Permission is hereby granted, free of charge, to any person obtaining a
++    copy of this software and associated documentation files (the "Software"),
++    to deal in the Software without restriction, including without limitation
++    the rights to use, copy, modify, merge, publish, distribute, sublicense,
++    and/or sell copies of the Software, and to permit persons to whom the
++    Software is furnished to do so, subject to the following conditions:
++
++    The above copyright notice and this permission notice (including the next
++    paragraph) shall be included in all copies or substantial portions of the
++    Software.
++
++    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
++    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++    DEALINGS IN THE SOFTWARE.
++  </copyright>
++
++  <description summary="Protocol for controlling surface activation behavior">
++    This protocol allows clients to control whether their surfaces should
++    automatically receive input focus when they are mapped or updated.
++
++    This is particularly useful for media players and other applications
++    that should not steal focus from other applications when they start
++    playing content or when they update their content.
++
++    Warning! The protocol described in this file is experimental and backward
++    incompatible changes may be made. Backward compatible changes may be added
++    together with the corresponding interface version bump. Backward
++    incompatible changes are done by bumping the version number in the protocol
++    and interface names and resetting the interface version. Once the protocol
++    is to be declared stable, the 'z' prefix and the version number in the
++    protocol and interface names are removed and the interface version number is
++    reset.
++  </description>
++
++  <interface name="zwp_surface_activation_control_manager_v1" version="1">
++    <description summary="manager for activation control">
++      This interface allows clients to create activation control objects
++      for their surfaces.
++    </description>
++
++    <request name="get_activation_control">
++      <description summary="create an activation control object for a surface">
++        Create an activation control object for the given surface.
++        This allows the client to control whether the surface should
++        automatically receive focus.
++      </description>
++      <arg name="id" type="new_id" interface="zwp_surface_activation_control_v1"/>
++      <arg name="surface" type="object" interface="wl_surface"/>
++    </request>
++
++    <request name="destroy" type="destructor">
++      <description summary="destroy the manager">
++        Destroy the activation control manager. This does not affect
++        any existing activation control objects.
++      </description>
++    </request>
++  </interface>
++
++  <interface name="zwp_surface_activation_control_v1" version="1">
++    <description summary="control activation behavior of a surface">
++      This interface allows a client to control whether a surface should
++      automatically receive input focus when it is mapped or when certain
++      events occur.
++    </description>
++
++    <request name="set_no_activate">
++      <description summary="prevent surface from automatically receiving focus">
++        Prevent this surface from automatically receiving input focus.
++        The surface can still be focused manually by the user or compositor,
++        but it will not steal focus when mapped or updated.
++
++        This setting persists until explicitly changed or the surface is destroyed.
++      </description>
++    </request>
++
++    <request name="set_activate_normal">
++      <description summary="restore normal activation behavior">
++        Restore normal activation behavior for this surface.
++        The surface will behave according to the compositor's default
++        focus policy.
++      </description>
++    </request>
++
++    <request name="destroy" type="destructor">
++      <description summary="destroy the activation control object">
++        Destroy the activation control object. The surface will revert
++        to normal activation behavior.
++      </description>
++    </request>
++  </interface>
++</protocol>
+diff --git a/ui/ozone/platform/wayland/BUILD.gn b/ui/ozone/platform/wayland/BUILD.gn
+index 0da37efbd66c397c917a2be6172c8fea6ab7e7e4..d67ed75ada8d7d84761de98cecda4f2c4c172f82 100644
+--- a/ui/ozone/platform/wayland/BUILD.gn
++++ b/ui/ozone/platform/wayland/BUILD.gn
+@@ -257,6 +257,7 @@ source_set("wayland") {
+     "//third_party/wayland:wayland_util",
+     "//third_party/wayland-protocols:alpha_compositing_protocol",
+     "//third_party/wayland-protocols:bs_z_order_protocol",
++    "//third_party/wayland-protocols:surface_activation_protocol",
+     "//third_party/wayland-protocols:color_management_protocol",
+     "//third_party/wayland-protocols:content_type_protocol",
+     "//third_party/wayland-protocols:cursor_shape_protocol",
+diff --git a/ui/ozone/platform/wayland/common/wayland_object.cc b/ui/ozone/platform/wayland/common/wayland_object.cc
+index 6ac5f1cdffc46241925fef993c0764aec5e7e1dd..db284b8bcc62937d2698e3a37cc7efe273e4ec9e 100644
+--- a/ui/ozone/platform/wayland/common/wayland_object.cc
++++ b/ui/ozone/platform/wayland/common/wayland_object.cc
+@@ -26,6 +26,7 @@
+ #include <primary-selection-unstable-v1-client-protocol.h>
+ #include <relative-pointer-unstable-v1-client-protocol.h>
+ #include <single-pixel-buffer-v1-client-protocol.h>
++#include <surface-activation-unstable-v1-client-protocol.h>
+ #include <tablet-unstable-v2-client-protocol.h>
+ #include <text-input-extension-unstable-v1-client-protocol.h>
+ #include <text-input-unstable-v1-client-protocol.h>
+@@ -151,6 +152,8 @@ void (*ObjectTraits<wl_proxy>::deleter)(void*) = &wl_proxy_wrapper_destroy;
+ 
+ // For convenience, keep aphabetical order in this list.
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(bs_z_order_v1)
++IMPLEMENT_WAYLAND_OBJECT_TRAITS(zwp_surface_activation_control_manager_v1)
++IMPLEMENT_WAYLAND_OBJECT_TRAITS(zwp_surface_activation_control_v1)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(ext_idle_notifier_v1)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(ext_idle_notification_v1)
+ IMPLEMENT_WAYLAND_OBJECT_TRAITS(gtk_primary_selection_device)
+diff --git a/ui/ozone/platform/wayland/common/wayland_object.h b/ui/ozone/platform/wayland/common/wayland_object.h
+index 12534609ce2857c3c38aac714565b1b4389988a0..e9c4f8d10e71ec3f88cb9c0035d02eae17d127ca 100644
+--- a/ui/ozone/platform/wayland/common/wayland_object.h
++++ b/ui/ozone/platform/wayland/common/wayland_object.h
+@@ -7,6 +7,7 @@
+ 
+ #include <memory>
+ #include <bs-z-order-unstable-v1-client-protocol.h>
++#include <surface-activation-unstable-v1-client-protocol.h>
+ 
+ #include "base/check.h"
+ #include "ui/ozone/platform/wayland/common/wayland.h"
+@@ -105,6 +106,8 @@ bool CanBind(const std::string& interface,
+ 
+ // For convenience, keep aphabetical order in this list.
+ DECLARE_WAYLAND_OBJECT_TRAITS(bs_z_order_v1)
++DECLARE_WAYLAND_OBJECT_TRAITS(zwp_surface_activation_control_manager_v1)
++DECLARE_WAYLAND_OBJECT_TRAITS(zwp_surface_activation_control_v1)
+ DECLARE_WAYLAND_OBJECT_TRAITS(ext_idle_notifier_v1)
+ DECLARE_WAYLAND_OBJECT_TRAITS(ext_idle_notification_v1)
+ DECLARE_WAYLAND_OBJECT_TRAITS(gtk_primary_selection_device)
+diff --git a/ui/ozone/platform/wayland/host/wayland_connection.cc b/ui/ozone/platform/wayland/host/wayland_connection.cc
+index da7785e4a095911430868d23bd53cdeeeb518efc..e4bb5a8482941a38d7bba2a2056922280a2223b3 100644
+--- a/ui/ozone/platform/wayland/host/wayland_connection.cc
++++ b/ui/ozone/platform/wayland/host/wayland_connection.cc
+@@ -9,6 +9,7 @@
+ #include <presentation-time-client-protocol.h>
+ #include <xdg-shell-client-protocol.h>
+ #include <bs-z-order-unstable-v1-client-protocol.h>
++#include <surface-activation-unstable-v1-client-protocol.h>
+ 
+ #include <cstdint>
+ #include <thread>
+@@ -84,6 +85,7 @@ namespace {
+ // The version bound will be the minimum of the value and the version
+ // advertised by the server.
+ constexpr uint32_t kMaxBsZOrderVersion = 1;
++constexpr uint32_t kMaxSurfaceActivationControlVersion = 1;
+ constexpr uint32_t kMaxCompositorVersion = 4;
+ constexpr uint32_t kMaxKeyboardExtensionVersion = 2;
+ constexpr uint32_t kMaxXdgShellVersion = 6;
+@@ -662,6 +664,18 @@ void WaylandConnection::HandleGlobal(void* data,
+       LOG(ERROR) << "Failed to bind to bs_z_order_v1 global";
+       return;
+     }
++  } else if (!connection->surface_activation_control_manager_v1_ &&
++             UNSAFE_TODO(strcmp(interface,
++                    "zwp_surface_activation_control_manager_v1")) == 0) {
++    connection->surface_activation_control_manager_v1_ =
++        wl::Bind<zwp_surface_activation_control_manager_v1>(
++            registry, name,
++            std::min(version, kMaxSurfaceActivationControlVersion));
++    if (!connection->surface_activation_control_manager_v1_) {
++      LOG(ERROR)
++          << "Failed to bind to zwp_surface_activation_control_manager_v1";
++      return;
++    }
+   } else if (!compositor_ &&
+              UNSAFE_TODO(strcmp(interface, "wl_compositor")) == 0) {
+     compositor_ = wl::Bind<wl_compositor>(
+diff --git a/ui/ozone/platform/wayland/host/wayland_connection.h b/ui/ozone/platform/wayland/host/wayland_connection.h
+index 369f186dfd36003622ed5bf4f2c06d8f22845ca7..486bfed121f31279582e9f55edf372194f6664fb 100644
+--- a/ui/ozone/platform/wayland/host/wayland_connection.h
++++ b/ui/ozone/platform/wayland/host/wayland_connection.h
+@@ -94,6 +94,11 @@ class WaylandConnection {
+ 
+   bs_z_order_v1* bs_z_order() const { return bs_z_order_v1_.get(); }
+ 
++  zwp_surface_activation_control_manager_v1*
++  surface_activation_control_manager() const {
++    return surface_activation_control_manager_v1_.get();
++  }
++
+   wl_compositor* compositor() const { return compositor_.get(); }
+   // The server version of the compositor interface (might be higher than the
+   // version binded).
+@@ -408,6 +413,8 @@ class WaylandConnection {
+ 
+   uint32_t compositor_version_ = 0;
+   wl::Object<bs_z_order_v1> bs_z_order_v1_;
++  wl::Object<zwp_surface_activation_control_manager_v1>
++      surface_activation_control_manager_v1_;
+   wl::Object<wl_display> display_;
+   // `event_queue_` must be declared before `wrapped_display_`, so that the
+   // latter is destroyed first. This prevents libwayland warnings about the
+diff --git a/ui/ozone/platform/wayland/host/wayland_window.cc b/ui/ozone/platform/wayland/host/wayland_window.cc
+index bc5272e260e54c5fe952621b82e079faf50559a4..e375a8eb149a604aae52f1615107190863b95ec2 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "ui/ozone/platform/wayland/host/wayland_window.h"
+ 
++#include <surface-activation-unstable-v1-client-protocol.h>
+ #include <stdint.h>
+ #include <wayland-cursor.h>
+ 
+@@ -924,16 +925,6 @@ bool WaylandWindow::CanDispatchEvent(const PlatformEvent& event) {
+ uint32_t WaylandWindow::DispatchEvent(const PlatformEvent& native_event) {
+   Event* event = static_cast<Event*>(native_event);
+ 
+-  if (event->IsMouseEvent()) {
+-    // If it is mouse button event, set window as keyboard grabber.
+-    if (event->AsMouseEvent()->IsAnyButton() && activatable_) {
+-      connection_->window_manager()->GrabKeyboardEvents(this);
+-    }
+-  } else if (event->IsTouchEvent() && activatable_) {
+-    // If it is touch event, set window as keyboard grabber.
+-    connection_->window_manager()->GrabKeyboardEvents(this);
+-  }
+-
+   if (event->IsLocatedEvent()) {
+     auto* event_grabber =
+         connection_->window_manager()->located_events_grabber();
+@@ -999,9 +990,6 @@ bool WaylandWindow::CanAcceptEvent(const Event& event) {
+     CHECK(event.target(), base::NotFatalUntil::M163);
+   }
+ #endif
+-  if(event.IsKeyEvent()) {
+-    return true;
+-  }
+   return this == event.target();
+ }
+ 
+@@ -1210,6 +1198,7 @@ bool WaylandWindow::Initialize(PlatformWindowInitProperties properties) {
+ 
+   opacity_ = properties.opacity;
+   type_ = properties.type;
++  activatable_ = properties.activatable;
+ 
+   connection_->window_manager()->AddWindow(GetWidget(), this);
+ 
+@@ -1229,8 +1218,22 @@ bool WaylandWindow::Initialize(PlatformWindowInitProperties properties) {
+   state.geometry_size_dip = BoundsSizeToGeometrySizeDIP(
+       state.bounds_dip.size(), state.window_state, state.ui_scale);
+ 
+-  if (activatable_) {
+-    connection_->window_manager()->GrabKeyboardEvents(this);
++  // Tell Weston not to give keyboard focus to non-activatable surfaces.
++  // Without this, clicking an unfocusable window causes Weston to send
++  // wl_keyboard.leave to the previously focused window, breaking keyboard
++  // input.
++  if (!activatable_) {
++    auto* manager = connection_->surface_activation_control_manager();
++    if (manager) {
++      surface_activation_control_ =
++          wl::Object<zwp_surface_activation_control_v1>(
++              zwp_surface_activation_control_manager_v1_get_activation_control(
++                  manager, root_surface_->surface()));
++      if (surface_activation_control_) {
++        zwp_surface_activation_control_v1_set_no_activate(
++            surface_activation_control_.get());
++      }
++    }
+   }
+ 
+   applied_state_ = state;
+diff --git a/ui/ozone/platform/wayland/host/wayland_window.h b/ui/ozone/platform/wayland/host/wayland_window.h
+index 91e8884106e4c147798bf2e06105860b0e615581..95be2bf9b1c2ca2f126ffc2a6bc92092276ee905 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window.h
++++ b/ui/ozone/platform/wayland/host/wayland_window.h
+@@ -829,6 +829,10 @@ class WaylandWindow : public PlatformWindow,
+ 
+   bool activatable_ = false;
+ 
++  // Wayland protocol object that prevents this surface from stealing keyboard
++  // focus when clicked (for non-activatable windows).
++  wl::Object<zwp_surface_activation_control_v1> surface_activation_control_;
++
+ #if DCHECK_IS_ON()
+   bool disable_null_target_dcheck_for_test_ = false;
+ #endif
+diff --git a/ui/ozone/platform/wayland/host/wayland_window_manager.cc b/ui/ozone/platform/wayland/host/wayland_window_manager.cc
+index b43e5ff965c883c2bd09daa0e0e97882a8619842..3a94917ed42f48b03040dc4ed9df8ae87e968ceb 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window_manager.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window_manager.cc
+@@ -14,7 +14,6 @@
+ #include "ui/ozone/platform/wayland/host/wayland_window.h"
+ #include "ui/ozone/platform/wayland/host/wayland_window_drag_controller.h"
+ #include "ui/ozone/platform/wayland/host/wayland_window_observer.h"
+-#include "wayland_window_manager.h"
+ 
+ namespace ui {
+ 
+@@ -96,14 +95,6 @@ void WaylandWindowManager::UngrabLocatedEvents(WaylandWindow* window) {
+   old_grabber->OnWindowLostCapture();
+ }
+ 
+-void WaylandWindowManager::GrabKeyboardEvents(WaylandWindow* window) {
+-  keyboard_events_grabber_ = window;
+-}
+-
+-void WaylandWindowManager::UngrabKeyboardEvents(WaylandWindow* window) {
+-  if (keyboard_events_grabber_ == window)
+-    keyboard_events_grabber_ = nullptr;
+-}
+ 
+ WaylandWindow* WaylandWindowManager::GetWindow(
+     gfx::AcceleratedWidget widget) const {
+diff --git a/ui/ozone/platform/wayland/host/wayland_window_manager.h b/ui/ozone/platform/wayland/host/wayland_window_manager.h
+index dfb926c4114c3f0d422ca8af32dc11455a0a4788..5568396d2d0a06edfd142f292dc6883415e14b8b 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window_manager.h
++++ b/ui/ozone/platform/wayland/host/wayland_window_manager.h
+@@ -57,14 +57,6 @@ class WaylandWindowManager {
+     return located_events_grabber_;
+   }
+ 
+-  void GrabKeyboardEvents(WaylandWindow* event_grabber);
+-  void UngrabKeyboardEvents(WaylandWindow* event_grabber);
+-
+-  // Returns the keyboard event grabber.
+-  WaylandWindow* keyboard_events_grabber() const {
+-    return keyboard_events_grabber_;
+-  }
+-
+   // Returns a window found by |widget|.
+   WaylandWindow* GetWindow(gfx::AcceleratedWidget widget) const;
+ 
+@@ -175,7 +167,6 @@ class WaylandWindowManager {
+   std::unique_ptr<WaylandSubsurface> subsurface_recycle_cache_;
+ 
+   raw_ptr<WaylandWindow> located_events_grabber_ = nullptr;
+-  raw_ptr<WaylandWindow, DanglingUntriaged> keyboard_events_grabber_ = nullptr;
+ 
+   // Stores strictly monotonically increasing counter for allocating unique
+   // AccelerateWidgets.
+diff --git a/ui/ozone/platform/wayland/host/wayland_zwp_pointer_constraints.cc b/ui/ozone/platform/wayland/host/wayland_zwp_pointer_constraints.cc
+index 040e2258e06b0789568c486526d32dd2e8f6d2f6..4bfd9c23bb67ebb5a265fb2356f5b33022d1b1ba 100644
+--- a/ui/ozone/platform/wayland/host/wayland_zwp_pointer_constraints.cc
++++ b/ui/ozone/platform/wayland/host/wayland_zwp_pointer_constraints.cc
+@@ -58,6 +58,13 @@ WaylandZwpPointerConstraints::WaylandZwpPointerConstraints(
+ WaylandZwpPointerConstraints::~WaylandZwpPointerConstraints() = default;
+ 
+ void WaylandZwpPointerConstraints::LockPointer(WaylandSurface* surface) {
++  // The Wayland protocol forbids creating a second lock/confine on a surface
++  // that already has one.  If we still hold a locked_pointer_, skip the call
++  // to avoid a protocol error.
++  if (locked_pointer_) {
++    return;
++  }
++
+   locked_pointer_.reset(zwp_pointer_constraints_v1_lock_pointer(
+       obj_.get(), surface->surface(),
+       connection_->seat()->pointer()->wl_object(), nullptr,
