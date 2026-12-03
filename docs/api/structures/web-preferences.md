@@ -164,6 +164,8 @@
 * `focusOnNavigation` boolean (optional) - Whether to focus the WebContents
   when navigating. Default is `true`.
 * `disableWakeLocks` boolean (optional) - Whether to disable the wake locks of the WebContents. Default is `false`.
+* `hideScrollBars` boolean (optional) - Sets the Chromium WebPreferences
+   hide_scrollbars field. Default is `false`.
 * `enablePinchZoom` boolean (optional) - Sets whether to enable pinch to zoom in Chromium. Default is `true`.
 * `windowTransform` string (optional) _Linux_ - Specifies whether to apply a transform to the window. Default is `none`. Accepted values are
   * `none` - There is no transform (i.e. the widget content is oriented as landscape).
