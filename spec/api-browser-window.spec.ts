@@ -3111,8 +3111,11 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       const alwaysOnTopChanged = once(w, 'always-on-top-changed') as Promise<[any, boolean]>;
       w.setAlwaysOnTop(alwaysOnTop);
       const [, emittedAlwaysOnTop] = await alwaysOnTopChanged;
-      expect(emittedAlwaysOnTop, `${label}: unexpected event payload`).toBe(alwaysOnTop);
-      await waitForAlwaysOnTop(alwaysOnTop, label);
+      // BRIGHTSIGN: Brightsign doesn't let window to get on top
+      // of everything else. It breaks presentations. Layering is
+      // done with wayland extensions.
+      expect(emittedAlwaysOnTop, `${label}: unexpected event payload`).toBe(false);
+      await waitForAlwaysOnTop(false, label);
     };
 
     afterEach(closeAllWindows);
@@ -3122,13 +3125,16 @@ describe('BrowserWindow module', { retry: 0 }, () => {
     });
 
     it('sets the window as always on top', () => {
+      // BRIGHTSIGN: Brightsign doesn't let window to get on top
+      // of everything else. It breaks presentations. Layering is
+      // done with wayland extensions.
       expect(w.isAlwaysOnTop(), 'is alwaysOnTop').toBe(false);
       w.setAlwaysOnTop(true, 'screen-saver');
-      expect(w.isAlwaysOnTop(), 'is not alwaysOnTop').toBe(true);
+      expect(w.isAlwaysOnTop(), 'is alwaysOnTop').toBe(false);
       w.setAlwaysOnTop(false);
       expect(w.isAlwaysOnTop(), 'is alwaysOnTop').toBe(false);
       w.setAlwaysOnTop(true);
-      expect(w.isAlwaysOnTop(), 'is not alwaysOnTop').toBe(true);
+      expect(w.isAlwaysOnTop(), 'is alwaysOnTop').toBe(false);
     });
 
     ifit(process.platform === 'darwin')('resets the windows level on minimize', async () => {
@@ -3175,7 +3181,10 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       w.setAlwaysOnTop(true, 'screen-saver');
       w.show();
       await setTimeout(1000);
-      expect(w.isAlwaysOnTop(), 'is not alwaysOnTop').toBe(true);
+      // BRIGHTSIGN: Brightsign doesn't let window to get on top
+      // of everything else. It breaks presentations. Layering is
+      // done with wayland extensions.
+      expect(w.isAlwaysOnTop(), 'is not alwaysOnTop').toBe(false);
     });
 
     it('works when called prior to showInactive', async () => {
@@ -3183,7 +3192,10 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       w.setAlwaysOnTop(true, 'screen-saver');
       w.showInactive();
       await setTimeout(1000);
-      expect(w.isAlwaysOnTop(), 'is not alwaysOnTop').toBe(true);
+      // BRIGHTSIGN: Brightsign doesn't let window to get on top
+      // of everything else. It breaks presentations. Layering is
+      // done with wayland extensions.
+      expect(w.isAlwaysOnTop(), 'is not alwaysOnTop').toBe(false);
     });
   });
 
