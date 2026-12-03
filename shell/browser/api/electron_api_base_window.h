@@ -178,6 +178,9 @@ class BaseWindow : public gin_helper::TrackableObject<BaseWindow>,
   v8::Local<v8::Value> GetTabbingIdentifier();
   void SetAspectRatio(double aspect_ratio, gin::Arguments* args);
   void PreviewFile(const std::string& path, gin::Arguments* args);
+#if BUILDFLAG(IS_LINUX)
+  void SetWindowTransform(const std::string& transform);
+#endif
 
   // Public getters of NativeWindow.
   v8::Local<v8::Value> GetContentView() const;

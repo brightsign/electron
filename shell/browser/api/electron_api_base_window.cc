@@ -933,6 +933,38 @@ v8::Local<v8::Value> BaseWindow::GetAccentColor() const {
 }
 #endif
 
+#if BUILDFLAG(IS_LINUX)
+void BaseWindow::SetWindowTransform(const std::string& transform) {
+  blink::mojom::WindowTransformType transform_type =
+      blink::mojom::WindowTransformType::kWindowTransformTypeNone;
+
+  if (transform == "mirror") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeMirror;
+  } else if (transform == "mirror_rot90") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate90;
+  } else if (transform == "mirror_rot180") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate180;
+  } else if (transform == "mirror_rot270") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeMirrorRotate270;
+  } else if (transform == "rot180") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeRotate180;
+  } else if (transform == "rot270") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeRotate270;
+  } else if (transform == "rot90") {
+    transform_type =
+        blink::mojom::WindowTransformType::kWindowTransformTypeRotate90;
+  }
+
+  window_->SetWindowTransform(transform_type);
+}
+#endif
+
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
 void BaseWindow::SetTitleBarOverlay(const gin_helper::Dictionary& options,
                                     gin::Arguments* args) {
@@ -1264,6 +1296,9 @@ void BaseWindow::BuildPrototype(v8::Isolate* isolate,
 #endif
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
       .SetMethod<&BaseWindow::SetTitleBarOverlay>("setTitleBarOverlay")
+#endif
+#if BUILDFLAG(IS_LINUX)
+      .SetMethod<&BaseWindow::SetWindowTransform>("setWindowTransform")
 #endif
       .SetProperty<&BaseWindow::GetID>("id");
 }
