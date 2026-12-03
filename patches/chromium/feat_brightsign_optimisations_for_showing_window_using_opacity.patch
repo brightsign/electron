@@ -1,0 +1,306 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <tbashir@brightsign.biz>
+Date: Wed, 4 Mar 2026 20:58:35 +0000
+Subject: feat: Brightsign optimisations for showing window using opacity
+ change
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The main changes of this patch are:
+
+1) In Chromium, EffectTree::UpdateIsDrawn() sets is_drawn=false
+for any EffectNode with screen_space_opacity==0. This cascades through
+the entire rendering pipeline:
+
+  - LayerShouldBeSkippedForDrawPropertiesComputation() skips the layer
+  - contributes_to_drawn_render_surface is set to false
+  - HasValidTilePriorities() returns false
+  - UpdateTiles() is never called (no raster work scheduled)
+  - Tile resources may be released entirely
+
+On BrightSign, windows are set to opacity=0 to hide them while content
+loads, then restored to opacity=255 to reveal the page. With the
+above mentioned optimization, setting opacity=0 causes all compositing, tiling,
+and raster work to stop. When opacity is restored, the compositor must
+re-rasterize all tiles from scratch, causing a visible delay before the
+page appears.
+
+This change adds an exception for "window-level" effect nodes — those
+whose parent is the root (kRootPropertyNodeId, id=0) or secondary root
+(kSecondaryRootPropertyNodeId, id=1) of the effect tree. These nodes
+correspond to the browser compositor's content window layer, whose
+opacity is set via DesktopWindowTreeHostPlatform::SetOpacity() ->
+ui::Layer::SetOpacity() -> cc::Layer::SetOpacity().
+
+CSS element opacity (e.g. a <div> with opacity:0) creates effect nodes
+deeper in the renderer compositor's tree (parent_id > 1), so those
+still receive the is_drawn=false optimization as before.
+
+The net effect is:
+  - Window opacity=0: is_drawn stays true, compositor continues to
+    composite and rasterize tiles. The output is still visually
+    transparent (screen_space_opacity=0 is still computed). When
+    opacity is restored, the page displays on the next frame.
+  - CSS element opacity=0: is_drawn=false as usual, tiles are skipped.
+    No behavior change from upstream.
+
+2) This fix makes sure that when the opacity is set to 0 that both the
+top level surface and subsurfaces end up with opacity 0 in weston,
+so we don't end up assigning planes to them.
+
+3) Setting the Aura layer to transparent makes the GPU compositor produce a
+transparent buffer. With immediate alpha commits, that stale transparent
+buffer can be briefly shown when the window is made visible again.
+
+Keep the Aura layer opacity always set to fully opaque to avoid this.
+The window transparency is now completely handled by nexus or weston.
+
+4) Add an explicit CommitOpacity() path in WaylandSurface to flush pending
+alpha/blending updates without waiting for the next frame submission.
+
+Use this in WaylandToplevelWindow::SetOpacity() to update both the primary
+subsurface (where content is rendered) and the root surface. Commit the
+subsurface first and the root last so synchronized subsurface state is
+applied in the same repaint cycle.
+
+This avoids stale subsurface opacity until a later GPU frame and improves
+show/hide coordination across related surfaces.
+
+In order to ensure that the first frame displayed after calling Show is
+not transparent a separate patch has been added to change the Aura compositor
+layer opacity to always be 1.0. I.e. we are now completely controlling window
+opacity through the Wayland surface. PlatformWindow::SetOpacity will get called
+with the Aura window compositor opacity (i.e. with 1.0 and not the requested
+opacity) when there is a compositor update and we ignore this by removing the
+updates in WaylandSurface::ApplyPendingState. The only way to update the window
+opacity is through the WaylandToplevelWindow::SetOpacity call.
+
+diff --git a/cc/trees/property_tree.cc b/cc/trees/property_tree.cc
+index a308c6a01c2ed0a80ae962f6ec13025d6b158166..f1852cdaa5d0650415a015e9ac966282974a00b8 100644
+--- a/cc/trees/property_tree.cc
++++ b/cc/trees/property_tree.cc
+@@ -1181,13 +1181,24 @@ void EffectTree::UpdateIsDrawn(EffectNode* node,
+   // 3) Nodes that have a backdrop filter.
+   // 4) Nodes with animating screen space opacity on main thread or pending tree
+   //    are drawn if their parent is drawn irrespective of their opacity.
++  // 5) BrightSign: Nodes whose parent is the root or secondary root of the
++  //    effect tree (i.e. window-level opacity nodes from the browser compositor).
++  //    These must keep compositing/tiling/raster work active so the page is
++  //    ready to display instantly when window opacity is restored.
++  //    CSS element opacity=0 (deeper in the renderer compositor's tree) still
++  //    gets the is_drawn=false optimization as usual.
++  bool is_window_level_node =
++      parent_node &&
++      (parent_node->id == kRootPropertyNodeId ||
++       parent_node->id == kSecondaryRootPropertyNodeId);
+   if (node->has_copy_request || node->cache_render_surface ||
+       node->subtree_capture_id.is_valid()) {
+     node->is_drawn = true;
+   } else if (EffectiveOpacity(*node) == 0.f &&
+              (!node->has_potential_opacity_animation ||
+               property_trees()->is_active()) &&
+-             node->backdrop_filters.IsEmpty()) {
++             node->backdrop_filters.IsEmpty() &&
++             !is_window_level_node) {
+     node->is_drawn = false;
+   } else if (parent_node) {
+     node->is_drawn = parent_node->is_drawn;
+diff --git a/ui/ozone/platform/wayland/host/wayland_frame_manager.cc b/ui/ozone/platform/wayland/host/wayland_frame_manager.cc
+index 27fe91063716ec8ee1157708ed4055e8d553897e..b1006044337de0265a48af9a15c1837c9051a355 100644
+--- a/ui/ozone/platform/wayland/host/wayland_frame_manager.cc
++++ b/ui/ozone/platform/wayland/host/wayland_frame_manager.cc
+@@ -487,7 +487,7 @@ std::optional<bool> WaylandFrameManager::ApplySurfaceConfigure(
+   surface->set_surface_buffer_scale(surface_buffer_scale);
+   surface->set_buffer_crop(config.crop_rect);
+   surface->set_viewport_destination(config.bounds_rect.size());
+-  surface->set_opacity(config.opacity);
++  surface->set_opacity(window_->IsWindowHidden() ? 0.0f : config.opacity);
+   surface->set_blending(config.enable_blend);
+   surface->set_overlay_priority(config.priority_hint);
+   surface->set_contains_video(ContainsVideo(config));
+diff --git a/ui/ozone/platform/wayland/host/wayland_surface.cc b/ui/ozone/platform/wayland/host/wayland_surface.cc
+index 46fdc4761e0099529a8a7138b72109c9e91ab982..26b365fc41ac77f76982108b13a5bbea60cc6c23 100644
+--- a/ui/ozone/platform/wayland/host/wayland_surface.cc
++++ b/ui/ozone/platform/wayland/host/wayland_surface.cc
+@@ -309,6 +309,26 @@ void WaylandSurface::Commit(bool flush) {
+   }
+ }
+ 
++void WaylandSurface::CommitOpacity() {
++  if (!blending())
++    return;
++
++  if (pending_state_.opacity != state_.opacity) {
++    zcr_blending_v1_set_alpha(blending(),
++                              wl_fixed_from_double(pending_state_.opacity));
++    state_.opacity = pending_state_.opacity;
++  }
++  if (pending_state_.use_blending != state_.use_blending) {
++    zcr_blending_v1_set_blending(
++        blending(),
++        pending_state_.use_blending
++            ? ZCR_BLENDING_V1_BLENDING_EQUATION_PREMULT
++            : ZCR_BLENDING_V1_BLENDING_EQUATION_NONE);
++    state_.use_blending = pending_state_.use_blending;
++  }
++  Commit(true);
++}
++
+ void WaylandSurface::set_surface_buffer_scale(float scale) {
+   pending_state_.buffer_scale_float = scale;
+ 
+@@ -579,21 +599,6 @@ std::optional<bool> WaylandSurface::ApplyPendingState() {
+     needs_commit = true;
+   }
+ 
+-  if (pending_state_.opacity != state_.opacity) {
+-    CHECK(blending(), base::NotFatalUntil::M163);
+-    zcr_blending_v1_set_alpha(blending(),
+-                              wl_fixed_from_double(pending_state_.opacity));
+-    needs_commit = true;
+-  }
+-  if (pending_state_.use_blending != state_.use_blending) {
+-    CHECK(blending(), base::NotFatalUntil::M163);
+-    zcr_blending_v1_set_blending(blending(),
+-                                 pending_state_.use_blending
+-                                     ? ZCR_BLENDING_V1_BLENDING_EQUATION_PREMULT
+-                                     : ZCR_BLENDING_V1_BLENDING_EQUATION_NONE);
+-    needs_commit = true;
+-  }
+-
+   if (pending_state_.priority_hint != state_.priority_hint) {
+     CHECK(overlay_priority_surface(), base::NotFatalUntil::M163);
+     overlay_prioritized_surface_set_overlay_priority(
+diff --git a/ui/ozone/platform/wayland/host/wayland_surface.h b/ui/ozone/platform/wayland/host/wayland_surface.h
+index 0deca2eb35d8d8acdc0b1e6c7e18149d6940eb25..45f2c9df7d1b7e2cde195b2ad7c170bfe67211ed 100644
+--- a/ui/ozone/platform/wayland/host/wayland_surface.h
++++ b/ui/ozone/platform/wayland/host/wayland_surface.h
+@@ -166,6 +166,12 @@ class WaylandSurface {
+       pending_state_.use_blending = use_blending;
+   }
+ 
++  // Immediately commit any pending opacity/blending changes to the wayland
++  // server without waiting for the next frame submission. This is needed
++  // when opacity changes must reach the compositor synchronously (e.g. to
++  // coordinate show/hide of multiple surfaces in the same repaint cycle).
++  void CommitOpacity();
++
+   // Set the destination size of the associated wl_surface according to
+   // |dest_size_px|, which should be in physical pixels.
+   // Note this method sends corresponding wayland requests immediately because
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+index b5f37108b708be194d3cb57c0023aa29a1416ee5..f6518e622142fbac38b36ba31751c15ce444f6a2 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
+@@ -499,6 +499,27 @@ void WaylandToplevelWindow::SizeConstraintsChanged() {
+ void WaylandToplevelWindow::SetOpacity(float opacity) {
+   root_surface()->set_opacity(opacity);
+   root_surface()->set_blending(true);
++
++  if (opacity > 0.0f)
++    window_hidden_ = false;
++  else
++    window_hidden_ = true;
++
++  // Also immediately commit opacity on the primary subsurface (where actual
++  // content lives). Without this, the subsurface opacity stays stale until
++  // the GPU process submits the next frame.
++  if (auto* subsurface = primary_subsurface()) {
++    auto* surface = subsurface->wayland_surface();
++    surface->set_opacity(opacity);
++    surface->set_blending(true);
++    surface->CommitOpacity();
++  }
++
++  // Commit the root surface LAST. Subsurfaces default to synchronized mode,
++  // meaning their committed state only takes effect when the parent surface
++  // commits. By committing the root after the subsurface, we trigger the
++  // subsurface's pending state to apply immediately.
++  root_surface()->CommitOpacity();
+ }
+ 
+ void WaylandToplevelWindow::SetZOrderLevel(ZOrderLevel order) {
+@@ -1082,6 +1103,10 @@ void WaylandToplevelWindow::OnSessionDestroying() {
+   session_ = nullptr;
+ }
+ 
++bool WaylandToplevelWindow::IsWindowHidden() const {
++  return window_hidden_;
++}
++
+ void WaylandToplevelWindow::UpdateSystemModal() {
+   if (xdg_toplevel_) {
+     xdg_toplevel_->SetSystemModal(system_modal_);
+diff --git a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+index e85f7411e57a47355cd86bbbc1f50794dd048eab..8ab5bd47016ed968010840bd6e23924280087d6c 100644
+--- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
++++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
+@@ -159,6 +159,9 @@ class WaylandToplevelWindow : public WaylandWindow,
+   // XdgSession::Observer:
+   void OnSessionDestroying() override;
+ 
++  // WaylandWindow:
++  bool IsWindowHidden() const override;
++
+  private:
+   // XdgToplevelSession instances are owned by toplevel windows, given their
+   // close lifecycle, though ownership might be transferred to the associated
+@@ -337,6 +340,8 @@ class WaylandToplevelWindow : public WaylandWindow,
+   // The z order for the window.
+   ZOrderLevel z_order_ = ZOrderLevel::kNormal;
+ 
++  bool window_hidden_ = false;
++
+   // Activation will only be done if the surface is configured.
+   // If it is requested before, it is stored and executed in ack configure.
+   std::optional<std::string> pending_configure_activation_token_ = std::nullopt;
+diff --git a/ui/ozone/platform/wayland/host/wayland_window.cc b/ui/ozone/platform/wayland/host/wayland_window.cc
+index e375a8eb149a604aae52f1615107190863b95ec2..6e5ce12cfce8b8dbbdfc8d8e3276c95f2a39e8e2 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window.cc
++++ b/ui/ozone/platform/wayland/host/wayland_window.cc
+@@ -1342,6 +1342,10 @@ bool WaylandWindow::IsSuspended() const {
+   return false;
+ }
+ 
++bool WaylandWindow::IsWindowHidden() const {
++  return false;
++}
++
+ WaylandBubble* WaylandWindow::AsWaylandBubble() {
+   return nullptr;
+ }
+diff --git a/ui/ozone/platform/wayland/host/wayland_window.h b/ui/ozone/platform/wayland/host/wayland_window.h
+index 95be2bf9b1c2ca2f126ffc2a6bc92092276ee905..747663c37f6191e5f31f163b3e622e6ffadcfa12 100644
+--- a/ui/ozone/platform/wayland/host/wayland_window.h
++++ b/ui/ozone/platform/wayland/host/wayland_window.h
+@@ -419,6 +419,8 @@ class WaylandWindow : public PlatformWindow,
+   virtual bool IsActive() const;
+   virtual bool IsSuspended() const;
+ 
++  virtual bool IsWindowHidden() const;
++
+   // WaylandWindow can be any type of object - WaylandBubble,
+   // WaylandToplevelWindow, WaylandPopup. The following methods cast itself to
+   // WaylandBubble, WaylandPopup or WaylandToplevelWindow, if |this| is
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+index a9b10b56d8aad95e32ebfa64568295ef740c6cbd..0ea933df17923534aa9573697591c0d15b92536c 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+@@ -895,7 +895,15 @@ bool DesktopWindowTreeHostPlatform::IsFullscreen() const {
+ }
+ 
+ void DesktopWindowTreeHostPlatform::SetOpacity(float opacity) {
+-  GetContentWindow()->layer()->SetOpacity(opacity);
++  // We don't change the opacity of the content window's layer
++  // because we are completely controlling it from the platform side
++  // (e.g. in ozone wayland and ozone nexus). We do this to ensure that
++  // when the platform window is made visible, the content window is also
++  // visible. If we set the opacity of the content window's layer, then
++  // when the platform window is made visible we can sometimes get a flash
++  // due to a fully transparent content window buffer being displayed.
++  //  GetContentWindow()->layer()->SetOpacity(opacity);
++
+   platform_window()->SetOpacity(opacity);
+ }
+ 
