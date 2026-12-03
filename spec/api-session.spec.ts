@@ -1327,7 +1327,11 @@ describe('session module', { retry: 0 }, () => {
 
       const w = new BrowserWindow({ show: false, webPreferences: { session: ses } });
       await expect(w.loadURL(serverUrl), 'first load').rejects.toThrow(/ERR_FAILED/);
-      await once(w.webContents, 'did-stop-loading');
+      // BRIGHTSIGN: without the error page, a load that fails before it
+      // commits has already stopped loading when loadURL() rejects.
+      if (w.webContents.isLoading()) {
+        await once(w.webContents, 'did-stop-loading');
+      }
       await expect(w.loadURL(serverUrl + '/test'), 'second load').rejects.toThrow(/ERR_FAILED/);
       expect(numVerificationRequests).toBe(1);
     });

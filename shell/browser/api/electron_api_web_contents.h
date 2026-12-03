@@ -257,6 +257,7 @@ class WebContents final : public gin::Wrappable<WebContents>,
   void ForcefullyCrashRenderer();
   void SetUserAgent(const std::string& user_agent);
   std::string GetUserAgent();
+  void SetLanguage(const std::string& language);
   v8::Local<v8::Promise> SavePage(const base::FilePath& full_file_path,
                                   const content::SavePageType& save_type);
   void OpenDevTools(gin::Arguments* args);

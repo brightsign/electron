@@ -31,6 +31,8 @@
 #include "base/power_monitor/power_monitor.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/current_thread.h"
 #include "base/task/sequenced_task_runner.h"
@@ -3490,6 +3492,10 @@ SkRegion* WebContents::draggable_region() {
 void WebContents::DidStartNavigation(
     content::NavigationHandle* navigation_handle) {
   base::AutoReset<bool> resetter(&is_safe_to_delete_, false);
+  // BrightSign: never commit Chromium's error page. A failed navigation leaves
+  // the frame as it was and is reported through did-fail-provisional-load and
+  // did-fail-load from DidFinishNavigation().
+  navigation_handle->SetSilentlyIgnoreErrors();
   native_lifecycle_->load_url_promises_.DidStartNavigation(
       navigation_handle->GetURL().possibly_invalid_spec(),
       navigation_handle->IsSameDocument(), navigation_handle->IsInMainFrame());
@@ -3613,18 +3619,19 @@ void WebContents::DidFinishNavigation(
     navigation_discarded_by_process_gone_ = true;
   }
 
-  if (!navigation_handle->HasCommitted())
-    return;
-
+  // Failed navigations don't commit (see SetSilentlyIgnoreErrors() in
+  // DidStartNavigation()), so they are reported below as well.
   bool is_main_frame = navigation_handle->IsInMainFrame();
-  content::RenderFrameHost* frame_host =
-      navigation_handle->GetRenderFrameHost();
+  content::RenderFrameHost* frame_host = nullptr;
+  if (navigation_handle->HasCommitted()) {
+    frame_host = navigation_handle->GetRenderFrameHost();
+  }
   int frame_process_id = -1, frame_routing_id = -1;
   if (frame_host) {
     frame_process_id = frame_host->GetProcess()->GetID().GetUnsafeValue();
     frame_routing_id = frame_host->GetRoutingID();
   }
-  if (!navigation_handle->IsErrorPage()) {
+  if (!navigation_handle->IsErrorPage() && navigation_handle->HasCommitted()) {
     auto url = navigation_handle->GetURL();
     bool is_same_document = navigation_handle->IsSameDocument();
     if (is_same_document) {
@@ -4555,6 +4562,24 @@ void WebContents::SetUserAgent(const std::string& user_agent) {
 
 std::string WebContents::GetUserAgent() {
   return web_contents()->GetUserAgentOverride().ua_string_override;
+}
+
+void WebContents::SetLanguage(const std::string& language) {
+  std::vector<std::string> normalized_languages;
+  for (const auto& language_piece : base::SplitStringPiece(
+           language, ",", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    std::string normalized_language(language_piece);
+    normalized_language =
+        normalized_language.substr(0, normalized_language.find(';'));
+    base::TrimWhitespaceASCII(normalized_language, base::TRIM_ALL,
+                              &normalized_language);
+    if (!normalized_language.empty())
+      normalized_languages.push_back(std::move(normalized_language));
+  }
+
+  auto* prefs = web_contents()->GetMutableRendererPrefs();
+  prefs->accept_languages = base::JoinString(normalized_languages, ",");
+  web_contents()->SyncRendererPrefs();
 }
 
 v8::Local<v8::Promise> WebContents::SavePage(
@@ -6682,6 +6707,7 @@ void WebContents::FillObjectTemplate(v8::Isolate* isolate,
           "forcefullyCrashRenderer")
       .SetMethod<&WebContents::SetUserAgent>("setUserAgent")
       .SetMethod<&WebContents::GetUserAgent>("getUserAgent")
+      .SetMethod<&WebContents::SetLanguage>("setLanguage")
       .SetProperty<&WebContents::GetUserAgent, &WebContents::SetUserAgent>(
           "userAgent")
       .SetMethod<&WebContents::SavePage>("savePage")
