@@ -10528,4 +10528,224 @@ describe('BrowserWindow module', { retry: 0 }, () => {
       });
     });
   });
+  ifdescribe(process.platform === 'linux')('window rotation', { tags: ['serial'] }, () => {
+    const screenSize = screen.getPrimaryDisplay().size;
+    const display = screen.getPrimaryDisplay();
+    const url = `file://${fixtures}/pages/rotation-test.html`;
+    const landscapeBounds = { x: 0, y: 0, width: 600, height: 400 };
+    const portraitBounds = { x: 0, y: 0, width: 500, height: 900 };
+    const squareBounds = { x: 0, y: 0, width: 350, height: 350 };
+    const offsetBounds = { x: 100, y: 200, width: 600, height: 400 };
+    const negativeOffsetBounds = { x: -5, y: -5, width: 600, height: 400 };
+    const fullScreenBounds = { x: 0, y: 0, width: screenSize.width - 1, height: screenSize.height - 1 };
+    const windowBounds = [
+      { description: 'landscape', bounds: landscapeBounds },
+      { description: 'portrait', bounds: portraitBounds },
+      { description: 'square', bounds: squareBounds },
+      { description: 'x,y offset', bounds: offsetBounds },
+      { description: 'x,y negative offset', bounds: negativeOffsetBounds },
+      { description: 'full screen', bounds: fullScreenBounds }
+    ];
+    const rotatedResizeBounds = [
+      { description: 'portraitBounds', bounds: portraitBounds },
+      { description: 'squareBounds', bounds: squareBounds },
+      { description: 'bounds with x,y offsets', bounds: offsetBounds },
+      { description: 'bounds with negative x,y offsets', bounds: negativeOffsetBounds }
+    ];
+    const SELECT_HEIGHT = 10;
+    const SELECT_WIDTH = 20;
+    const SELECT_OPTION_HEIGHT = 18;
+
+    // Select popups and will have a border/shadow so want to pick a pixel in the middle when comparing the colour.
+    const SELECT_HEIGHT_OFFSET = SELECT_HEIGHT / 2;
+    const SELECT_WIDTH_OFFSET = SELECT_WIDTH / 2;
+
+    // The first option will be highlighted so we want to pick the second.
+    // Also, select popup options have a border/shadow so we want to pick a pixel in the middle when comparing the colour.
+    const SELECT_OPTION_HEIGHT_OFFSET = SELECT_HEIGHT + SELECT_OPTION_HEIGHT * 1.5;
+    const SELECT_OPTION_WIDTH_OFFSET = SELECT_WIDTH / 2;
+
+    const MOUSE_X_OFFSET = 10;
+    const MOUSE_Y_OFFSET = 5;
+    type WindowTransform = Parameters<BrowserWindow['setWindowTransform']>[0];
+    type WindowTransformTest = {
+      name: WindowTransform;
+      description: string;
+      swapsDimensions: boolean;
+      transformPosition: (bounds: Electron.Rectangle, x: number, y: number) => { x: number; y: number };
+    };
+    const windowTransforms: readonly WindowTransformTest[] = [
+      {
+        name: 'none',
+        description: 'identity',
+        swapsDimensions: false,
+        transformPosition: (_bounds, x, y) => ({ x, y })
+      },
+      {
+        name: 'rot90',
+        description: 'rot90',
+        swapsDimensions: true,
+        transformPosition: (bounds, x, y) => ({ x: bounds.width - y, y: x })
+      },
+      {
+        name: 'rot180',
+        description: 'rot180',
+        swapsDimensions: false,
+        transformPosition: (bounds, x, y) => ({ x: bounds.width - x, y: bounds.height - y })
+      },
+      {
+        name: 'mirror',
+        description: 'mirror',
+        swapsDimensions: false,
+        transformPosition: (bounds, x, y) => ({ x: bounds.width - x, y })
+      },
+      {
+        name: 'mirror_rot90',
+        description: 'mirror_rot90',
+        swapsDimensions: true,
+        transformPosition: (bounds, x, y) => ({ x: bounds.width - y, y: bounds.height - x })
+      },
+      {
+        name: 'mirror_rot180',
+        description: 'mirror_rot180',
+        swapsDimensions: false,
+        transformPosition: (bounds, x, y) => ({ x, y: bounds.height - y })
+      },
+      {
+        name: 'mirror_rot270',
+        description: 'mirror_rot270',
+        swapsDimensions: true,
+        transformPosition: (_bounds, x, y) => ({ x: y, y: x })
+      },
+      {
+        name: 'rot270',
+        description: 'rot270',
+        swapsDimensions: true,
+        transformPosition: (bounds, x, y) => ({ x: y, y: bounds.height - x })
+      }
+    ];
+    const identityTransform = windowTransforms.find(({ name }) => name === 'none')!;
+    const rot270Transform = windowTransforms.find(({ name }) => name === 'rot270')!;
+    let w: BrowserWindow;
+    const clickMouse = (w: BrowserWindow, pos: { x: number; y: number }) => {
+      w.webContents.sendInputEvent({ type: 'mouseDown', clickCount: 1, x: pos.x, y: pos.y });
+      w.webContents.sendInputEvent({ type: 'mouseUp', clickCount: 1, x: pos.x, y: pos.y });
+    };
+    const verifyWindowTransform = async (bounds: Electron.Rectangle, transform: WindowTransformTest) => {
+      await setTimeout(500);
+      const { windowWidth, windowHeight } = await w.webContents.executeJavaScript(
+        '({windowWidth: window.innerWidth, windowHeight: window.innerHeight})'
+      );
+      expect(windowWidth).toBe(transform.swapsDimensions ? bounds.height : bounds.width);
+      expect(windowHeight).toBe(transform.swapsDimensions ? bounds.width : bounds.height);
+      expectBoundsEqual(w.getBounds(), bounds);
+
+      // Enable to help debug problems (note run test harness with C=1 prefix).
+      // dumpImageForDebug(`window-transform-${transform.name}-${bounds.width}x${bounds.height}`);
+
+      const selectPosition = transform.transformPosition(bounds, SELECT_WIDTH_OFFSET, SELECT_HEIGHT_OFFSET);
+      const screenCapture = new ScreenCapture(display);
+      await screenCapture.expectColorAtPointMatches(HexColors.RED, () => ({
+        x: bounds.x + selectPosition.x,
+        y: bounds.y + selectPosition.y
+      }));
+
+      clickMouse(w, { x: MOUSE_X_OFFSET, y: MOUSE_Y_OFFSET });
+      await setTimeout(500);
+      // dumpImageForDebug(`window-transform-${transform.name}-${bounds.width}x${bounds.height}-mouse-clicked`);
+
+      const optionPosition = transform.transformPosition(
+        bounds,
+        SELECT_OPTION_WIDTH_OFFSET,
+        SELECT_OPTION_HEIGHT_OFFSET
+      );
+      await screenCapture.expectColorAtPointMatches(HexColors.GREEN, () => ({
+        x: bounds.x + optionPosition.x,
+        y: bounds.y + optionPosition.y
+      }));
+    };
+    // Enable to help debug problems
+    // const dumpImageForDebug = async (filePrefix: string) => {
+    //   const screenCapture = new ScreenCapture(display);
+    //   await screenCapture.takeScreenshot(filePrefix);
+    // };
+
+    describe('webpreference', () => {
+      afterEach(closeAllWindows);
+      afterAll(() => {
+        w = null as unknown as BrowserWindow;
+      });
+
+      windowBounds.forEach(({ description, bounds }) => {
+        windowTransforms.forEach((transform) => {
+          it(`${transform.description}: ${description}`, async () => {
+            w = new BrowserWindow({ ...bounds, frame: false, webPreferences: { windowTransform: transform.name } });
+            await w.loadURL(url);
+            await verifyWindowTransform(bounds, transform);
+          });
+        });
+      });
+    });
+
+    describe('SetWindowTransform', () => {
+      beforeAll(async () => {
+        w = new BrowserWindow({ ...landscapeBounds, frame: false, webPreferences: { windowTransform: 'none' } });
+        await w.loadURL(url);
+      });
+      afterAll(async () => {
+        await closeWindow(w);
+        w = null as unknown as BrowserWindow;
+      });
+      afterEach(async () => {
+        clickMouse(w, { x: 200, y: 200 });
+        await setTimeout(100);
+      });
+
+      windowTransforms
+        .filter(({ name }) => name !== 'none')
+        .forEach((transform) => {
+          it(transform.description, async () => {
+            w.setWindowTransform(transform.name);
+            await verifyWindowTransform(landscapeBounds, transform);
+          });
+        });
+
+      rotatedResizeBounds.forEach(({ description, bounds }) => {
+        it(`Resize while rotated to ${description}`, async () => {
+          w.setBounds(bounds);
+          await verifyWindowTransform(bounds, rot270Transform);
+        });
+      });
+
+      it('identity', async () => {
+        w.setWindowTransform('none');
+        await verifyWindowTransform(negativeOffsetBounds, identityTransform);
+      });
+
+      it('Check fullscreen bottom right option in correct location', async () => {
+        w.setBounds(fullScreenBounds);
+        await setTimeout(500);
+        const { windowWidth, windowHeight } = await w.webContents.executeJavaScript(
+          '({windowWidth: window.innerWidth, windowHeight: window.innerHeight})'
+        );
+        expect(windowWidth).toBe(fullScreenBounds.width);
+        expect(windowHeight).toBe(fullScreenBounds.height);
+        expectBoundsEqual(w.getBounds(), fullScreenBounds);
+
+        const screenCapture = new ScreenCapture(display);
+        await screenCapture.expectColorAtPointMatches(HexColors.RED, () => ({
+          x: fullScreenBounds.width - SELECT_WIDTH_OFFSET,
+          y: fullScreenBounds.height - SELECT_HEIGHT_OFFSET
+        }));
+
+        clickMouse(w, { x: fullScreenBounds.width - MOUSE_X_OFFSET, y: fullScreenBounds.height - MOUSE_Y_OFFSET });
+        await setTimeout(500);
+        // Check when fullscreen the option for the bottom right select element is rendered above the element and inside the window
+        await screenCapture.expectColorAtPointMatches(HexColors.GREEN, () => ({
+          x: fullScreenBounds.width - SELECT_OPTION_WIDTH_OFFSET,
+          y: fullScreenBounds.height - SELECT_HEIGHT - SELECT_OPTION_HEIGHT / 2
+        }));
+      });
+    });
+  });
 });
