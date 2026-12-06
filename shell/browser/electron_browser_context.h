@@ -153,6 +153,8 @@ class ElectronBrowserContext : public content::BrowserContext {
     return in_memory_pref_store_.get();
   }
 
+  std::vector<gid_t> GetGroupsForRenderer() const override;
+
   ProtocolRegistry* protocol_registry() const {
     return protocol_registry_.get();
   }
