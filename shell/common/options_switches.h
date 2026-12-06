@@ -340,6 +340,10 @@ inline constexpr base::cstring_view kEnableAuthNegotiatePort =
 // If set, NTLM v2 is disabled for POSIX platforms.
 inline constexpr base::cstring_view kDisableNTLMv2 = "disable-ntlm-v2";
 
+// Comma-separated supplementary group ids the renderer process should run with.
+inline constexpr base::cstring_view kRendererProcessGids =
+    "renderer-process-gids";
+
 }  // namespace switches
 
 }  // namespace electron

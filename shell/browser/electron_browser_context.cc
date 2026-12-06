@@ -734,6 +734,22 @@ ElectronBrowserContext::GetFileSystemAccessPermissionContext() {
   return FileSystemAccessPermissionContextFactory::GetForBrowserContext(this);
 }
 
+std::vector<gid_t> ElectronBrowserContext::GetGroupsForRenderer() const {
+  std::vector<gid_t> gids;
+  base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+  std::string gids_str =
+      command_line->GetSwitchValueASCII(switches::kRendererProcessGids);
+  std::vector<std::string_view> gid_list = base::SplitStringPiece(
+      gids_str, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  for (const auto& gid : gid_list) {
+    gid_t gid_value;
+    if (base::StringToUint(gid, &gid_value)) {
+      gids.push_back(gid_value);
+    }
+  }
+  return gids;
+}
+
 ResolveProxyHelper* ElectronBrowserContext::GetResolveProxyHelper() {
   if (!resolve_proxy_helper_) {
     resolve_proxy_helper_ = base::MakeRefCounted<ResolveProxyHelper>(this);
