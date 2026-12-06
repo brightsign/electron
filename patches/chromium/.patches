@@ -179,3 +179,4 @@ brightsign_optionally_set_default_z-order_to_graphics_role_os-22396.patch
 os-18170_allow_mse_mediasource_to_be_disabled.patch
 brightsign_add_support_for_brightsign_video_player.patch
 video_player_reuse_os-14887.patch
+feat_audio-video-text-tracks_added_support_for_html5_video-audio_tracks.patch
