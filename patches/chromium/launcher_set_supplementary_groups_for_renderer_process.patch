@@ -1,0 +1,387 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <120014322+t-bashir-bs@users.noreply.github.com>
+Date: Tue, 11 Jun 2024 15:55:18 +0100
+Subject: launcher: Set supplementary groups for renderer process
+
+OS-17053 OS-22521. Cherry picked changes from QTWebEngine to allow setting the supplementary
+groups of the renderer process, so renderers can run with fewer groups than
+the browser (BrightSign keeps the NSS database group out of renderers).
+
+The groups come from the browser context (GetGroupsForRenderer, filled from
+the --renderer-process-gids switch) and are applied in the child before exec
+when a renderer is launched directly, or by the zygote after fork. Changing
+groups needs CAP_SETGID: the launcher raises it as an ambient capability for
+the zygote only, the zygote drops every capability in the renderer after
+setgroups, and a directly launched renderer sheds CAP_SETGID once its groups
+are set. The uid is not changed and capabilities are not retained
+(OS-22518), unlike the original change.
+
+diff --git a/base/process/launch.h b/base/process/launch.h
+index b282410b478d66f81fc17e4547082d826a108b6b..82d9fffd58103e44dc75ab7a8e88b966d3d58d0d 100644
+--- a/base/process/launch.h
++++ b/base/process/launch.h
+@@ -257,6 +257,13 @@ struct BASE_EXPORT LaunchOptions {
+   // Sets parent process death signal to SIGKILL.
+   bool kill_on_parent_death = false;
+ 
++  // Supplementary groups to set in the child (empty = don't change). OS-22521.
++  std::vector<gid_t> groups;
++
++  // Raise CAP_SETGID as an ambient capability in the child so it survives
++  // exec. Best effort; Linux only. OS-22521.
++  bool ambient_setgid = false;
++
+   // File descriptors of the parent process with FD_CLOEXEC flag to be removed
+   // before calling exec*().
+   std::vector<int> fds_to_remove_cloexec;
+diff --git a/base/process/launch_posix.cc b/base/process/launch_posix.cc
+index 2688d93f002b14309383a1034179351ff553dbbe..7e89221c4c8253201822fcf0cf53aaf07b89496f 100644
+--- a/base/process/launch_posix.cc
++++ b/base/process/launch_posix.cc
+@@ -19,6 +19,7 @@
+ #include <sys/types.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
++#include <grp.h>
+ 
+ #include <array>
+ #include <iterator>
+@@ -48,6 +49,7 @@
+ #include "build/build_config.h"
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_AIX)
++#include <linux/capability.h>
+ #include <sys/prctl.h>
+ #endif
+ 
+@@ -442,6 +444,29 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+     // an arbitrarily high number. See https://crbug.com/539567
+     base::IncreaseFdLimitTo(8192);
+ 
++    // Reduce supplementary groups in the child (renderer). OS-22521.
++    if (!options.groups.empty())
++      PCHECK(0 == setgroups(options.groups.size(), options.groups.data()));
++
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++    if (!options.groups.empty()) {
++      // The groups are set; the exec'd child must not keep CAP_SETGID.
++      struct __user_cap_header_struct header = {_LINUX_CAPABILITY_VERSION_3, 0};
++      struct __user_cap_data_struct data[2];
++      PCHECK(0 == syscall(SYS_capget, &header, data));
++      const uint32_t keep = ~(1u << CAP_SETGID);
++      data[0].effective &= keep;
++      data[0].permitted &= keep;
++      data[0].inheritable &= keep;
++      PCHECK(0 == syscall(SYS_capset, &header, data));
++    }
++
++    // Needs CAP_SETGID in both the permitted and inheritable sets; ignore
++    // failure so builds without the capability still launch. OS-22521.
++    if (options.ambient_setgid)
++      prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_SETGID, 0, 0);
++#endif
++
+     ResetChildSignalHandlersToDefaults();
+     SetSignalMask(orig_sigmask);
+ 
+diff --git a/content/browser/browser_context.cc b/content/browser/browser_context.cc
+index 2e12db2e00b5695b3ae2911df0f8fd1003f46246..dcfb8101d326b9bf7f70fe92116fada59f95cd87 100644
+--- a/content/browser/browser_context.cc
++++ b/content/browser/browser_context.cc
+@@ -164,6 +164,10 @@ StoragePartition* BrowserContext::GetStoragePartitionForUrl(
+   return GetStoragePartition(storage_partition_config, can_create);
+ }
+ 
++std::vector<gid_t> BrowserContext::GetGroupsForRenderer() const {
++  return {};
++}
++
+ void BrowserContext::ForEachLoadedStoragePartition(
+     base::FunctionRef<void(StoragePartition*)> fn) {
+   StoragePartitionImplMap* partition_map = impl()->storage_partition_map();
+diff --git a/content/browser/child_process_launcher.cc b/content/browser/child_process_launcher.cc
+index 12a4fe39b63c06fd5ca304c197b662150a0c0f45..c502315886d77c8754f1daf14c1c66e40131a479 100644
+--- a/content/browser/child_process_launcher.cc
++++ b/content/browser/child_process_launcher.cc
+@@ -117,7 +117,8 @@ ChildProcessLauncher::ChildProcessLauncher(
+     scoped_refptr<base::RefCountedData<base::ReadOnlySharedMemoryRegion>>
+         tracing_config_memory_region,
+     scoped_refptr<base::RefCountedData<base::UnsafeSharedMemoryRegion>>
+-        tracing_output_memory_region)
++        tracing_output_memory_region,
++    std::vector<gid_t> groups)
+     : client_(client),
+       starting_(true),
+ #if defined(ADDRESS_SANITIZER) || defined(LEAK_SANITIZER) ||  \
+@@ -146,7 +147,7 @@ ChildProcessLauncher::ChildProcessLauncher(
+       std::move(mojo_invitation), process_error_callback, std::move(file_data),
+       std::move(histogram_memory_region),
+       std::move(tracing_config_memory_region),
+-      std::move(tracing_output_memory_region));
++      std::move(tracing_output_memory_region), std::move(groups));
+   helper_->StartLaunchOnClientThread();
+ }
+ 
+diff --git a/content/browser/child_process_launcher.h b/content/browser/child_process_launcher.h
+index c6a9ab85c644b0429917f1c17875b918bbfd697e..3dde46d3a3b3282473cfbdd2f915a2940f3b724d 100644
+--- a/content/browser/child_process_launcher.h
++++ b/content/browser/child_process_launcher.h
+@@ -291,7 +291,8 @@ class CONTENT_EXPORT ChildProcessLauncher
+       scoped_refptr<base::RefCountedData<base::ReadOnlySharedMemoryRegion>>
+           trace_config_memory_region = nullptr,
+       scoped_refptr<base::RefCountedData<base::UnsafeSharedMemoryRegion>>
+-          trace_output_memory_region = nullptr);
++          trace_output_memory_region = nullptr,
++      std::vector<gid_t> groups = std::vector<gid_t>());
+ 
+   ChildProcessLauncher(const ChildProcessLauncher&) = delete;
+   ChildProcessLauncher& operator=(const ChildProcessLauncher&) = delete;
+diff --git a/content/browser/child_process_launcher_helper.cc b/content/browser/child_process_launcher_helper.cc
+index 72afa15552f141721ba2416ada151bc34086d68f..90908f3f66875bec7eb07a57f07757697c615998 100644
+--- a/content/browser/child_process_launcher_helper.cc
++++ b/content/browser/child_process_launcher_helper.cc
+@@ -219,7 +219,8 @@ ChildProcessLauncherHelper::ChildProcessLauncherHelper(
+     scoped_refptr<base::RefCountedData<base::ReadOnlySharedMemoryRegion>>
+         tracing_config_memory_region,
+     scoped_refptr<base::RefCountedData<base::UnsafeSharedMemoryRegion>>
+-        tracing_output_memory_region)
++        tracing_output_memory_region,
++    std::vector<gid_t> groups)
+     : child_process_id_(child_process_id),
+       client_task_runner_(base::SequencedTaskRunner::GetCurrentDefault()),
+       command_line_(std::move(command_line)),
+@@ -229,6 +230,7 @@ ChildProcessLauncherHelper::ChildProcessLauncherHelper(
+       mojo_invitation_(std::move(mojo_invitation)),
+       process_error_callback_(process_error_callback),
+       file_data_(std::move(file_data)),
++      groups_(std::move(groups)),
+ #if BUILDFLAG(IS_ANDROID)
+       can_use_warm_up_connection_(can_use_warm_up_connection),
+       is_spare_renderer_(is_spare_renderer),
+@@ -303,13 +305,13 @@ void ChildProcessLauncherHelper::LaunchOnLauncherThread() {
+   int launch_result = LAUNCH_RESULT_FAILURE;
+   std::optional<base::LaunchOptions> options;
+   base::LaunchOptions* options_ptr = nullptr;
+-  if (IsUsingLaunchOptions()) {
+-    options.emplace();
+-    options_ptr = &*options;
++  // Always create launch options so the renderer group list reaches the zygote
++  // fork request as well as the direct-launch path. OS-22521.
++  options.emplace();
++  options_ptr = &*options;
+ #if BUILDFLAG(IS_WIN)
+-    options_ptr->elevated = delegate_->ShouldLaunchElevated();
++  options_ptr->elevated = delegate_->ShouldLaunchElevated();
+ #endif
+-  }
+ 
+   // Propagate the kWaitForDebugger switch to child process if the
+   // kWaitForDebuggerChildren is specified and matches the child process type
+diff --git a/content/browser/child_process_launcher_helper.h b/content/browser/child_process_launcher_helper.h
+index 2ee3fe437e881c6595985ae6c1ca84a228004ed3..f39ce6f850438d9cd490f3c06464f02154afafe2 100644
+--- a/content/browser/child_process_launcher_helper.h
++++ b/content/browser/child_process_launcher_helper.h
+@@ -139,7 +139,8 @@ class ChildProcessLauncherHelper
+       scoped_refptr<base::RefCountedData<base::ReadOnlySharedMemoryRegion>>
+           tracing_config_memory_region,
+       scoped_refptr<base::RefCountedData<base::UnsafeSharedMemoryRegion>>
+-          tracing_output_memory_region);
++          tracing_output_memory_region,
++      std::vector<gid_t> groups = std::vector<gid_t>());
+ 
+   // The methods below are defined in the order they are called.
+ 
+@@ -366,6 +367,7 @@ class ChildProcessLauncherHelper
+   mojo::OutgoingInvitation mojo_invitation_;
+   const mojo::ProcessErrorCallback process_error_callback_;
+   std::unique_ptr<ChildProcessLauncherFileData> file_data_;
++  const std::vector<gid_t> groups_;
+ 
+ #if BUILDFLAG(IS_MAC)
+   std::unique_ptr<sandbox::SeatbeltExecClient> seatbelt_exec_client_;
+diff --git a/content/browser/child_process_launcher_helper_linux.cc b/content/browser/child_process_launcher_helper_linux.cc
+index ab173e9168eb54db5dca7ff183124547ca85d25e..4a38143a7e694e25b465f588cc4180fed484a900 100644
+--- a/content/browser/child_process_launcher_helper_linux.cc
++++ b/content/browser/child_process_launcher_helper_linux.cc
+@@ -56,7 +56,6 @@ bool ChildProcessLauncherHelper::BeforeLaunchOnLauncherThread(
+     PosixFileDescriptorInfo& files_to_register,
+     base::LaunchOptions* options) {
+   if (options) {
+-    CHECK(!GetZygoteForLaunch(), base::NotFatalUntil::M159);
+     // Convert FD mapping to FileHandleMappingVector
+     options->fds_to_remap = files_to_register.GetMappingWithIDAdjustment(
+         base::GlobalDescriptors::kBaseDescriptor);
+@@ -83,6 +82,7 @@ bool ChildProcessLauncherHelper::BeforeLaunchOnLauncherThread(
+     options->current_directory = delegate_->GetCurrentDirectory();
+     options->environment = delegate_->GetEnvironment();
+     options->clear_environment = !delegate_->ShouldInheritEnvironment();
++    options->groups = groups_;
+   } else {
+     CHECK(GetZygoteForLaunch(), base::NotFatalUntil::M159);
+     // Environment variables could be supported in the future, but are not
+@@ -108,7 +108,7 @@ ChildProcessLauncherHelper::LaunchProcessOnLauncherThread(
+     // Additionally, the delegate could provide a UseGenericZygote() method.
+     base::ProcessHandle handle = zygote_handle->ForkRequest(
+         command_line()->argv(), files_to_register->GetMapping(),
+-        GetProcessType());
++        GetProcessType(), options);
+     *launch_result = handle ? LAUNCH_RESULT_SUCCESS : LAUNCH_RESULT_FAILURE;
+ 
+ #if !BUILDFLAG(IS_OPENBSD)
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 2ca66823409c3f18cc2285dd81892870cdb034c9..c6f1966bd4d9c49897c48fcafc84711f497f8c41 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -2168,6 +2168,9 @@ bool RenderProcessHostImpl::Init() {
+     file_data->files_to_preload = GetV8SnapshotFilesToPreload(*cmd_line);
+ #endif
+ 
++    // Supplementary groups the renderer should run with (OS-22521).
++    std::vector<gid_t> groups = GetBrowserContext()->GetGroupsForRenderer();
++
+     // Spawn the child process asynchronously to avoid blocking the UI thread.
+     // As long as there's no renderer prefix, we can use the zygote process
+     // at this stage.
+@@ -2180,7 +2183,8 @@ bool RenderProcessHostImpl::Init() {
+             PROCESS_TYPE_RENDERER)
+             ? metrics_memory_region_
+             : nullptr,
+-        tracing_config_memory_region_, tracing_output_memory_region_);
++        tracing_config_memory_region_, tracing_output_memory_region_,
++        std::move(groups));
+     startup_timings_.init_start = child_process_launcher_->init_start_time();
+ 
+     // Send initialization messages to the renderer, before any other messages
+diff --git a/content/browser/zygote_host/zygote_host_impl_linux.cc b/content/browser/zygote_host/zygote_host_impl_linux.cc
+index 71d5b8d5f2930f3666956c77928f194e11e95090..6b1b9069d31edb3bbe248ac560945e43f98acd9c 100644
+--- a/content/browser/zygote_host/zygote_host_impl_linux.cc
++++ b/content/browser/zygote_host/zygote_host_impl_linux.cc
+@@ -189,6 +189,9 @@ ZygoteLaunchCompletionCallback ZygoteHostImpl::LaunchZygote(
+   options.fds_to_remap = std::move(additional_remapped_fds);
+   options.fds_to_remap.emplace_back(fds[1], kZygoteSocketPairFd);
+   options.fds_to_remove_cloexec.push_back(fds[1]);
++  // The zygote forks renderers and drops their groups, which needs
++  // CAP_SETGID across exec. Other children must not get it. OS-22521.
++  options.ambient_setgid = true;
+ 
+   const bool is_sandboxed_zygote =
+       !cmd_line->HasSwitch(sandbox::policy::switches::kNoZygoteSandbox);
+diff --git a/content/common/zygote/zygote_communication_linux.cc b/content/common/zygote/zygote_communication_linux.cc
+index f21bbeaed508ad34226443cbff1f8a443526da2c..dbcf35f4020a291e62d66e38c9d7ab442780b5ae 100644
+--- a/content/common/zygote/zygote_communication_linux.cc
++++ b/content/common/zygote/zygote_communication_linux.cc
+@@ -112,7 +112,8 @@ void ZygoteCommunication::ReinitializeLogging(
+ pid_t ZygoteCommunication::ForkRequest(
+     const std::vector<std::string>& argv,
+     const base::FileHandleMappingVector& mapping,
+-    const std::string& process_type) {
++    const std::string& process_type,
++    const base::LaunchOptions* options) {
+   DCHECK(init_);
+ 
+   base::Pickle pickle;
+@@ -138,6 +139,11 @@ pid_t ZygoteCommunication::ForkRequest(
+   icu::UnicodeString timezone_id;
+   pickle.WriteString16(
+       base::i18n::UnicodeStringToString16(timezone->getID(timezone_id)));
++  // Supplementary groups for the forked child (renderer). OS-22521.
++  pickle.WriteInt(options ? options->groups.size() : 0);
++  if (options)
++    for (const auto g : options->groups)
++      pickle.WriteInt(g);
+ 
+   // Fork requests contain one file descriptor for the PID oracle, and one
+   // more for each file descriptor mapping for the child process.
+diff --git a/content/common/zygote/zygote_communication_linux.h b/content/common/zygote/zygote_communication_linux.h
+index 33d0858153da9d94bf9b84d6e4a2a3682c1c1a94..1935eba1f14d2f5a39cce59e0a6fd2ec3dfcc8a7 100644
+--- a/content/common/zygote/zygote_communication_linux.h
++++ b/content/common/zygote/zygote_communication_linux.h
+@@ -64,7 +64,8 @@ class CONTENT_EXPORT ZygoteCommunication {
+   // Returns its pid on success, otherwise base::kNullProcessHandle;
+   pid_t ForkRequest(const std::vector<std::string>& command_line,
+                     const base::FileHandleMappingVector& mapping,
+-                    const std::string& process_type);
++                    const std::string& process_type,
++                    const base::LaunchOptions* options);
+ 
+   void EnsureProcessTerminated(pid_t process);
+ 
+diff --git a/content/public/browser/browser_context.h b/content/public/browser/browser_context.h
+index 6a348f16277b838efbc44d0cb984ce58122580a1..ff460875d78f4f04bf316b28d546407ef04d19ed 100644
+--- a/content/public/browser/browser_context.h
++++ b/content/public/browser/browser_context.h
+@@ -7,6 +7,7 @@
+ 
+ #include <stddef.h>
+ #include <stdint.h>
++#include <sys/types.h>
+ 
+ #include <memory>
+ #include <optional>
+@@ -448,6 +449,10 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
+   // also off the record.
+   virtual bool IsOffTheRecord() = 0;
+ 
++  // Supplementary groups a renderer of this context should run with. Empty
++  // (the default) leaves the renderer with the groups it inherits. OS-22521.
++  virtual std::vector<gid_t> GetGroupsForRenderer() const;
++
+   // Returns the DownloadManagerDelegate for this context. This will be called
+   // once per context. The embedder owns the delegate and is responsible for
+   // ensuring that it outlives DownloadManager. Note in particular that it is
+diff --git a/content/zygote/zygote_linux.cc b/content/zygote/zygote_linux.cc
+index d9e465eadb86e35c8645631aa3ca5e28c0f41da6..818db5b6bebf9966f8d7efb09ba374782e273901 100644
+--- a/content/zygote/zygote_linux.cc
++++ b/content/zygote/zygote_linux.cc
+@@ -13,6 +13,7 @@
+ #include <sys/socket.h>
+ #include <sys/types.h>
+ #include <sys/wait.h>
++#include <grp.h>
+ 
+ #include <tuple>
+ #include <utility>
+@@ -430,7 +431,9 @@ int Zygote::ForkWithRealPid(const std::string& process_type,
+       pid = sandbox::NamespaceSandbox::ForkInNewPidNamespace(
+           /*drop_capabilities_in_child=*/true);
+     } else {
+-      pid = sandbox::Credentials::ForkAndDropCapabilitiesInChild();
++      // Plain fork so the child keeps CAP_SETGID long enough to reduce its
++      // groups; ReadArgsAndFork drops all capabilities afterwards. OS-22521.
++      pid = fork();
+     }
+   }
+ 
+@@ -558,6 +561,18 @@ base::ProcessId Zygote::ReadArgsAndFork(base::PickleIterator iter,
+   if (!iter.ReadString16(&timezone_id))
+     return -1;
+ 
++  // Supplementary groups for this child (renderer); empty for other types.
++  std::vector<gid_t> groups;
++  int ngroups;
++  if (!iter.ReadInt(&ngroups))
++    return -1;
++  for (int i = 0; i < ngroups; i++) {
++    gid_t g;
++    if (!iter.ReadUInt32(&g))
++      return -1;
++    groups.push_back(g);
++  }
++
+   if (!iter.ReadInt(&numfds))
+     return -1;
+   if (numfds != static_cast<int>(fds.size()))
+@@ -589,6 +604,13 @@ base::ProcessId Zygote::ReadArgsAndFork(base::PickleIterator iter,
+   if (!child_pid) {
+     // This is the child process.
+ 
++    // Reduce the renderer's supplementary groups, then drop the capabilities
++    // (including CAP_SETGID) that ForkAndDropCapabilitiesInChild would have
++    // dropped. Non-renderers pass no groups and only drop. OS-22521.
++    if (!groups.empty())
++      PCHECK(0 == setgroups(groups.size(), groups.data()));
++    PCHECK(sandbox::Credentials::DropAllCapabilitiesOnCurrentThread());
++
+     // Our socket from the browser.
+     PCHECK(0 == IGNORE_EINTR(close(kZygoteSocketPairFd)));
+ 
