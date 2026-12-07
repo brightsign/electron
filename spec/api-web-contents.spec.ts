@@ -7469,4 +7469,192 @@ describe('webContents module', { retry: 0 }, () => {
       expect(() => callback(true)).not.toThrow();
     });
   });
+
+  describe('webContents.getBlobData()', () => {
+    let w: BrowserWindow;
+
+    const createBlobUrl = (parts: string): Promise<string> =>
+      w.webContents.executeJavaScript(`URL.createObjectURL(new Blob(${parts}))`);
+
+    beforeAll(async () => {
+      w = new BrowserWindow({ show: false });
+      await w.loadURL('about:blank');
+    });
+    afterAll(closeAllWindows);
+
+    it('reads the whole blob', async () => {
+      const blobUrl = await createBlobUrl('["BrightSign"]');
+      const data = await w.webContents.getBlobData(blobUrl, 0, 10);
+      expect(data?.toString()).toBe('BrightSign');
+    });
+
+    it('reads part of the blob', async () => {
+      const blobUrl = await createBlobUrl('["BrightSign"]');
+      expect((await w.webContents.getBlobData(blobUrl, 5, 5))?.toString()).toBe('tSign');
+      expect((await w.webContents.getBlobData(blobUrl, 2, 3))?.toString()).toBe('igh');
+    });
+
+    it('reads a blob that is made of several parts', async () => {
+      const blobUrl = await createBlobUrl('["Bright", new Uint8Array([83, 105, 103, 110])]');
+      expect((await w.webContents.getBlobData(blobUrl, 4, 4))?.toString()).toBe('htSi');
+    });
+
+    it('reads a large blob', async () => {
+      const size = 4 * 1024 * 1024;
+      const blobUrl: string = await w.webContents.executeJavaScript(`
+        const bytes = new Uint8Array(${size});
+        for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+        URL.createObjectURL(new Blob([bytes]));
+      `);
+      const data = await w.webContents.getBlobData(blobUrl, 1000, size);
+      expect(data?.length).toBe(size - 1000);
+      expect(data?.[0]).toBe(1000 % 251);
+      expect(data?.[data.length - 1]).toBe((size - 1) % 251);
+    });
+
+    it('reads in parallel', async () => {
+      const blobUrl = await createBlobUrl('["BrightSign"]');
+      const [full, part] = await Promise.all([
+        w.webContents.getBlobData(blobUrl, 0, 10),
+        w.webContents.getBlobData(blobUrl, 5, 5)
+      ]);
+      expect(full?.toString()).toBe('BrightSign');
+      expect(part?.toString()).toBe('tSign');
+    });
+
+    it('stops at the end of the blob', async () => {
+      const blobUrl = await createBlobUrl('["BrightSign"]');
+      expect((await w.webContents.getBlobData(blobUrl, 0, 50))?.toString()).toBe('BrightSign');
+      expect((await w.webContents.getBlobData(blobUrl, 10, 10))?.length).toBe(0);
+      expect(await w.webContents.getBlobData(blobUrl, 11, 10)).toBe(null);
+    });
+
+    it('reads the same blob URL repeatedly', async () => {
+      const blobUrl = await createBlobUrl('["CachedBrightSign"]');
+      expect((await w.webContents.getBlobData(blobUrl, 0, 16))?.toString()).toBe('CachedBrightSign');
+      expect((await w.webContents.getBlobData(blobUrl, 6, 10))?.toString()).toBe('BrightSign');
+    });
+
+    it('ignores the fragment of the blob URL', async () => {
+      const blobUrl = await createBlobUrl('["FragmentBrightSign"]');
+      expect((await w.webContents.getBlobData(`${blobUrl}#first`, 0, 18))?.toString()).toBe('FragmentBrightSign');
+      expect((await w.webContents.getBlobData(`${blobUrl}#second`, 8, 10))?.toString()).toBe('BrightSign');
+    });
+
+    it('resolves with null once the blob URL is revoked', async () => {
+      const blobUrl = await createBlobUrl('["RevokedBrightSign"]');
+      expect((await w.webContents.getBlobData(blobUrl, 0, 17))?.toString()).toBe('RevokedBrightSign');
+      await w.webContents.executeJavaScript(`URL.revokeObjectURL(${JSON.stringify(blobUrl)})`);
+      expect(await w.webContents.getBlobData(blobUrl, 0, 17)).toBe(null);
+    });
+
+    it('resolves with null for a URL that is not a blob', async () => {
+      expect(await w.webContents.getBlobData('blob:null/none', 0, 10)).toBe(null);
+      expect(await w.webContents.getBlobData('https://example.com/', 0, 10)).toBe(null);
+    });
+  });
+
+  describe('webContents.getMediaResource()', () => {
+    let server: http.Server;
+    let serverUrl: string;
+    let crossSiteUrl: string;
+
+    beforeAll(async () => {
+      server = http.createServer((request, response) => {
+        if (request.url === '/set-cookie') {
+          response.setHeader('Set-Cookie', ['name=value']);
+          return response.end('ok');
+        }
+        if (request.url === '/protected/') {
+          if (request.headers.authorization) return response.end('ok');
+          return response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Foo"' }).end();
+        }
+        response.end('ok');
+      });
+      const { port, url } = await listen(server);
+      serverUrl = url;
+      crossSiteUrl = `http://localhost:${port}`;
+    });
+    afterAll(() => {
+      server.close();
+    });
+    afterEach(closeAllWindows);
+
+    const createWindow = () =>
+      new BrowserWindow({
+        show: false,
+        webPreferences: { session: session.fromPartition(`media-resource-${randomUUID()}`) }
+      });
+
+    it('resolves with the cookies for the URL', async () => {
+      const w = createWindow();
+      await w.loadURL(`${serverUrl}/set-cookie`);
+      const resource = await w.webContents.getMediaResource(`${serverUrl}/video.mp4`, serverUrl, serverUrl);
+      expect(resource).toEqual({ cookie: 'name=value', username: '', password: '' });
+    });
+
+    it('resolves with the cached basic auth credentials for the URL', async () => {
+      const w = createWindow();
+      w.webContents.on('login', (event, request, authInfo, callback) => {
+        event.preventDefault();
+        callback('user', 'pass');
+      });
+      await w.loadURL(`${serverUrl}/protected/`);
+      const resource = await w.webContents.getMediaResource(`${serverUrl}/protected/video.mp4`, serverUrl, serverUrl);
+      expect(resource).toEqual({ cookie: '', username: 'user', password: 'pass' });
+      // The credentials only apply to the protection space they were given for.
+      const other = await w.webContents.getMediaResource(`${serverUrl}/video.mp4`, serverUrl, serverUrl);
+      expect(other).toEqual({ cookie: '', username: '', password: '' });
+    });
+
+    it('uses the main frame of the page that is loaded now', async () => {
+      const w = createWindow();
+      await w.loadURL(crossSiteUrl);
+      await w.webContents.getMediaResource(`${crossSiteUrl}/video.mp4`, crossSiteUrl, crossSiteUrl);
+      // A cross-site navigation moves the page to another renderer process.
+      await w.loadURL(`${serverUrl}/set-cookie`);
+      const resource = await w.webContents.getMediaResource(`${serverUrl}/video.mp4`, serverUrl, serverUrl);
+      expect(resource).toEqual({ cookie: 'name=value', username: '', password: '' });
+    });
+
+    it('resolves with empty values when there is nothing to send', async () => {
+      const w = createWindow();
+      await w.loadURL(serverUrl);
+      const resource = await w.webContents.getMediaResource(`${serverUrl}/video.mp4`, serverUrl, serverUrl);
+      expect(resource).toEqual({ cookie: '', username: '', password: '' });
+    });
+
+    it('resolves with empty values for a URL without an origin', async () => {
+      const w = createWindow();
+      await w.loadURL(`${serverUrl}/set-cookie`);
+      const resource = await w.webContents.getMediaResource('data:video/mp4,', serverUrl, serverUrl);
+      expect(resource).toEqual({ cookie: '', username: '', password: '' });
+      // The renderer is still alive.
+      expect(await w.webContents.executeJavaScript('1 + 1')).toBe(2);
+    });
+
+    it('resolves with the cookies of a file: URL without a top frame origin', async () => {
+      const w = createWindow();
+      const fileUrl = url.pathToFileURL(path.join(fixturesPath, 'pages', 'blank.html')).href;
+      await w.loadURL(fileUrl);
+      await w.webContents.executeJavaScript('document.cookie = "name=value"');
+      const resource = await w.webContents.getMediaResource(fileUrl, fileUrl, '');
+      expect(resource).toEqual({ cookie: 'name=value', username: '', password: '' });
+    });
+
+    it('resolves with empty values when the site and the origin disagree', async () => {
+      const w = createWindow();
+      await w.loadURL(`${serverUrl}/set-cookie`);
+      const resource = await w.webContents.getMediaResource(`${serverUrl}/video.mp4`, crossSiteUrl, serverUrl);
+      expect(resource).toEqual({ cookie: '', username: '', password: '' });
+    });
+
+    it('resolves with the cookies of another site', async () => {
+      const w = createWindow();
+      await w.loadURL(`${crossSiteUrl}/set-cookie`);
+      await w.loadURL(serverUrl);
+      const resource = await w.webContents.getMediaResource(`${crossSiteUrl}/video.mp4`, crossSiteUrl, crossSiteUrl);
+      expect(resource).toEqual({ cookie: 'name=value', username: '', password: '' });
+    });
+  });
 });
