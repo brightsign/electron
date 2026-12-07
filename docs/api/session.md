@@ -49,6 +49,7 @@ of an existing `Session` object.
 * `options` Object (optional)
   * `cache` boolean - Whether to enable cache. Default is `true` unless the
     [`--disable-http-cache` switch](command-line-switches.md#--disable-http-cache) is used.
+  * `quota` number (optional) - Storage quota for the session, in bytes.
 
 Returns `Session` - A session instance from the absolute path as specified by the `path`
 string. When there is an existing `Session` with the same absolute path, it
@@ -59,6 +60,12 @@ be thrown if an empty string is provided.
 To create a `Session` with `options`, you have to ensure the `Session` with the
 `path` has never been used before. There is no way to change the `options`
 of an existing `Session` object.
+
+The optional `quota` is the amount of storage the session treats as available,
+and `navigator.storage.estimate()` reports it as the quota. Without it, the
+free space on the volume that holds `path` is used. A smaller quota makes the
+least recently used data more likely to be evicted, but doesn't guarantee that
+the stored data stays within the quota.
 
 ## Properties
 

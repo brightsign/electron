@@ -137,6 +137,8 @@ class ElectronBrowserContext : public content::BrowserContext {
   content::PermissionControllerDelegate* GetPermissionControllerDelegate()
       override;
   storage::SpecialStoragePolicy* GetSpecialStoragePolicy() override;
+  std::optional<int64_t> GetStorageQuota(
+      const content::StoragePartitionConfig& config) const override;
   content::ClientHintsControllerDelegate* GetClientHintsControllerDelegate()
       override;
   content::StorageNotificationService* GetStorageNotificationService() override;
@@ -231,6 +233,8 @@ class ElectronBrowserContext : public content::BrowserContext {
   base::FilePath path_;
   bool in_memory_ = false;
   bool use_cache_ = true;
+  // session.fromPath()'s quota option, for the default storage partition.
+  std::optional<int64_t> storage_quota_;
   int max_cache_size_ = 0;
 
   // Shared URLLoaderFactory.
