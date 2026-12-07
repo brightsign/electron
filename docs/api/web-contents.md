@@ -1090,6 +1090,30 @@ Returns:
 
 Emitted when the [mainFrame](web-contents.md#contentsmainframe-readonly), an `<iframe>`, or a nested `<iframe>` is loaded within the page.
 
+#### Event: 'will-open-dialog'
+
+Returns:
+
+* `event` Event
+* `dialogType` string - Can be `alert`, `confirm` or `prompt`.
+* `message` string - The message the page passed to the dialog.
+* `defaultPrompt` string - The default text of a `prompt` dialog. Empty for the
+  other dialog types.
+* `originUrl` string - The URL of the frame that opened the dialog.
+* `callback` Function
+  * `accept` boolean - Whether the dialog is accepted or rejected.
+  * `userInput` string (optional) - The text a `prompt` dialog returns. Only
+    used when `accept` is `true`.
+
+Emitted when the page opens a JavaScript dialog, such as with `alert()` or
+`confirm()`, before the dialog is shown.
+
+To answer the dialog without showing it, call `event.preventDefault()` and then
+`callback`. The page is blocked until `callback` is called. Calling `callback`
+before the listener returns also answers the dialog, even without
+`event.preventDefault()`. Otherwise the dialog is shown as normal, and a later
+call to `callback` is ignored.
+
 ### Instance Methods
 
 #### `contents.loadURL(url[, options])`

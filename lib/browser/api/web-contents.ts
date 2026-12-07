@@ -370,6 +370,35 @@ WebContents.prototype._init = function () {
   const originCounts = new Map<string, number>();
   const openDialogs = new Set<AbortController>();
   this.on('-run-dialog', async (info, callback) => {
+    if (this.listenerCount('will-open-dialog') > 0) {
+      // The dialog is answered once: by the listener, or by the normal path
+      // below. Answers that come after that are ignored.
+      let answered = false;
+      const answer = (accept: boolean, userInput?: string) => {
+        if (answered) return;
+        answered = true;
+        callback(!!accept, accept && typeof userInput === 'string' ? userInput : '');
+      };
+      const event = {
+        sender: this,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+        defaultPrevented: false
+      };
+      this.emit(
+        'will-open-dialog',
+        event,
+        info.dialogType,
+        info.messageText,
+        info.defaultPromptText,
+        info.frame.url,
+        answer
+      );
+      if (event.defaultPrevented || answered) return;
+      answered = true;
+    }
+
     const origin = info.frame.origin === 'file://' ? info.frame.url : info.frame.origin;
     if ((originCounts.get(origin) ?? 0) < 0) return callback(false, '');
 

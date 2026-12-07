@@ -7391,4 +7391,82 @@ describe('webContents module', { retry: 0 }, () => {
       expect(mimeType).toBe(expectedType);
     });
   });
+
+  describe('will-open-dialog event', () => {
+    afterEach(closeAllWindows);
+
+    const pageUrl = url.pathToFileURL(path.join(fixturesPath, 'pages', 'blank.html')).href;
+
+    type DialogDetails = { dialogType: string; message: string; defaultPrompt: string; originUrl: string };
+    type DialogCallback = (accept: boolean, userInput?: string) => void;
+
+    // Resolves with the event's details and callback. The listener answers
+    // the dialog with `answer` when one is given.
+    const nextDialog = (
+      w: BrowserWindow,
+      { preventDefault = true, answer }: { preventDefault?: boolean; answer?: [boolean, string?] } = {}
+    ) =>
+      new Promise<{ details: DialogDetails; callback: DialogCallback }>((resolve) => {
+        w.webContents.once('will-open-dialog', (e, dialogType, message, defaultPrompt, originUrl, callback) => {
+          if (preventDefault) e.preventDefault();
+          if (answer) callback(...answer);
+          resolve({ details: { dialogType, message, defaultPrompt, originUrl }, callback });
+        });
+      });
+
+    it('is emitted for confirm() and answers it', async () => {
+      const w = new BrowserWindow({ show: false });
+      await w.loadURL(pageUrl);
+      const expected = { dialogType: 'confirm', message: 'message', defaultPrompt: '', originUrl: pageUrl };
+
+      let dialog = nextDialog(w, { answer: [true] });
+      let result = await w.webContents.executeJavaScript('confirm("message")');
+      expect((await dialog).details).toEqual(expected);
+      expect(result).toBe(true);
+
+      dialog = nextDialog(w, { answer: [false] });
+      result = await w.webContents.executeJavaScript('confirm("message")');
+      expect((await dialog).details).toEqual(expected);
+      expect(result).toBe(false);
+    });
+
+    it('is emitted for alert()', async () => {
+      const w = new BrowserWindow({ show: false });
+      await w.loadURL(pageUrl);
+
+      const dialog = nextDialog(w, { answer: [true] });
+      await w.webContents.executeJavaScript('alert("message")');
+      expect((await dialog).details).toEqual({
+        dialogType: 'alert',
+        message: 'message',
+        defaultPrompt: '',
+        originUrl: pageUrl
+      });
+    });
+
+    it('answers the dialog when the callback is called without preventDefault', async () => {
+      const w = new BrowserWindow({ show: false });
+      await w.loadURL(pageUrl);
+
+      // Without the answer, the normal handling would show a message box.
+      const dialog = nextDialog(w, { preventDefault: false, answer: [false] });
+      const result = await w.webContents.executeJavaScript('confirm("message")');
+      await dialog;
+      expect(result).toBe(false);
+    });
+
+    it('handles the dialog as normal when the listener does not answer it', async () => {
+      // With disableDialogs, the normal handling rejects the dialog without
+      // showing it.
+      const w = new BrowserWindow({ show: false, webPreferences: { disableDialogs: true } });
+      await w.loadURL(pageUrl);
+
+      const dialog = nextDialog(w, { preventDefault: false });
+      const result = await w.webContents.executeJavaScript('confirm("message")');
+      const { callback } = await dialog;
+      expect(result).toBe(false);
+      // The dialog has already been answered, so this call is ignored.
+      expect(() => callback(true)).not.toThrow();
+    });
+  });
 });
