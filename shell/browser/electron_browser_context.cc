@@ -44,6 +44,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_media_capture_id.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -409,6 +410,10 @@ ElectronBrowserContext::ElectronBrowserContext(
                      &partition_location)) {
     const base::FilePath& partition_path = filepath_partition->get();
     path_ = partition_path;
+    if (std::optional<double> quota = options.FindDouble("quota");
+        quota && *quota > 0) {
+      storage_quota_ = static_cast<int64_t>(*quota);
+    }
   }
 
   BrowserContextDependencyManager::GetInstance()->MarkBrowserContextLive(this);
@@ -590,6 +595,11 @@ ElectronBrowserContext::GetPermissionControllerDelegate() {
 storage::SpecialStoragePolicy*
 ElectronBrowserContext::GetSpecialStoragePolicy() {
   return storage_policy_.get();
+}
+
+std::optional<int64_t> ElectronBrowserContext::GetStorageQuota(
+    const content::StoragePartitionConfig& config) const {
+  return config.is_default() ? storage_quota_ : std::nullopt;
 }
 
 std::string ElectronBrowserContext::GetUserAgent() const {
