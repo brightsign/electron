@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caner Altinbasak <cal@brightsign.biz>
+Date: Thu, 12 Feb 2026 15:33:09 +0000
+Subject: feat: Enable cross-process memory pressure notification on all
+ platforms
+
+Add RenderProcessHostImpl::NotifyMemoryPressureToRenderer(), which sends
+a memory pressure level to the renderer process over
+mojom::ChildProcess::OnMemoryPressure. RenderProcessHostImpl only
+forwards the browser's own memory pressure signal to renderers on
+Android and CastOS; this method lets the embedder send one on every
+platform.
+
+This enables Electron's memoryPressureMonitor.notifyMemoryPressure() API
+to propagate pressure signals to all renderer processes, causing blink,
+V8, and other subsystems to release cached memory.
+
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 922535972865835232a8180899a446d6ca4c42b4..2ca66823409c3f18cc2285dd81892870cdb034c9 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -6622,6 +6622,11 @@ void RenderProcessHostImpl::ProvideSwapFileForRenderer() {
+           std::move(allocator)));
+ }
+ 
++void RenderProcessHostImpl::NotifyMemoryPressureToRenderer(
++    base::MemoryPressureLevel level) {
++  child_process_->OnMemoryPressure(level);
++}
++
+ void RenderProcessHostImpl::GetBoundInterfacesForTesting(
+     std::vector<std::string>& out) {
+   io_thread_host_impl_->AsyncCall(&IOThreadHostImpl::GetInterfacesForTesting)
+diff --git a/content/browser/renderer_host/render_process_host_impl.h b/content/browser/renderer_host/render_process_host_impl.h
+index da0267e5ce7472fadc61a8169aa42c03a208e281..fafdb67b59fc2e5ae67215ee27209d9c7162f849 100644
+--- a/content/browser/renderer_host/render_process_host_impl.h
++++ b/content/browser/renderer_host/render_process_host_impl.h
+@@ -911,6 +911,9 @@ class CONTENT_EXPORT RenderProcessHostImpl
+       GlobalRenderFrameHostId render_frame_host_id);
+ #endif  // BUILDFLAG(IS_P2P_ENABLED)
+ 
++  // Notifies the renderer process of memory pressure level.
++  void NotifyMemoryPressureToRenderer(base::MemoryPressureLevel level);
++
+ #if BUILDFLAG(ENABLE_OOP_VIDEO_DECODER)
+   using VideoDecoderFactoryCreationCB = base::RepeatingCallback<void(
+       mojo::PendingReceiver<media::mojom::InterfaceFactory>)>;
