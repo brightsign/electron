@@ -7365,4 +7365,30 @@ describe('webContents module', { retry: 0 }, () => {
       expect(w.getBounds().height).toBe(height);
     });
   });
+
+  describe('mime sniffing', () => {
+    afterEach(closeAllWindows);
+
+    it.each([
+      ['html-utf8-bom', 'text/html'],
+      ['html-with-comments', 'text/html'],
+      ['html-utf8-bom-with-comments', 'text/html'],
+      ['svg', 'image/svg+xml'],
+      ['svg-utf8-bom', 'image/svg+xml'],
+      ['svg-with-comments', 'image/svg+xml'],
+      ['svg-utf8-bom-with-comments', 'image/svg+xml'],
+      ['xml', 'text/xml'],
+      ['xml-utf8-bom', 'text/xml'],
+      ['xml-with-comments', 'text/xml'],
+      ['xml-utf8-bom-with-comments', 'text/xml']
+    ])('sniffs the file URL %s as %s', async (fixture, expectedType) => {
+      const w = new BrowserWindow({ show: false, webPreferences: { webSecurity: false } });
+      await w.loadFile(path.join(fixturesPath, 'pages', 'blank.html'));
+      const fileUrl = url.pathToFileURL(path.join(fixturesPath, 'assets', 'mime-sniffing', fixture)).href;
+      const mimeType = await w.webContents.executeJavaScript(
+        `fetch(${JSON.stringify(fileUrl)}).then(r => r.blob()).then(b => b.type)`
+      );
+      expect(mimeType).toBe(expectedType);
+    });
+  });
 });
