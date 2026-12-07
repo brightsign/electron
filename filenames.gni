@@ -474,6 +474,8 @@ filenames = {
     "shell/browser/media/media_capture_devices_dispatcher.h",
     "shell/browser/media/media_device_id_salt.cc",
     "shell/browser/media/media_device_id_salt.h",
+    "shell/browser/media/media_resource_getter_impl.cc",
+    "shell/browser/media/media_resource_getter_impl.h",
     "shell/browser/metrics/electron_metrics_log_uploader.cc",
     "shell/browser/metrics/electron_metrics_log_uploader.h",
     "shell/browser/metrics/electron_metrics_service_client.cc",
