@@ -31,6 +31,7 @@ enum ElectronWrappablePointerTag : uint16_t {
   kElectronIpcMainEvent,                    // electron::api::IpcMainEvent
   kElectronIpcMainServiceWorkerEvent,       // api::IpcMainServiceWorkerEvent
   kElectronJSChunkedDataPipeGetter,         // JSChunkedDataPipeGetter
+  kElectronMemoryPressureMonitor,           // api::MemoryPressureMonitor
   kElectronMenu,                            // electron::api::Menu
   kElectronMenuItem,                        // electron::api::MenuItem
   kElectronMessagePort,                     // electron::MessagePort

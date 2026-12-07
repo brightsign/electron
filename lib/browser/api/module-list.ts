@@ -17,6 +17,7 @@ export const browserModuleList: ElectronInternal.ModuleEntry[] = [
   { name: 'ipcMain', loader: () => require('./ipc-main') },
   { name: 'ImageView', loader: () => process._linkedBinding('electron_browser_image_view').ImageView },
   { name: 'inAppPurchase', loader: () => process._linkedBinding('electron_browser_in_app_purchase').inAppPurchase },
+  { name: 'memoryPressureMonitor', loader: () => require('./memory-pressure-monitor') },
   { name: 'Menu', loader: () => require('./menu') },
   { name: 'MenuItem', loader: () => require('./menu-item') },
   {
