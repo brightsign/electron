@@ -112,6 +112,12 @@ declare namespace NodeJS {
     on(eventName: 'error', listener: (event: any) => void): this;
   }
 
+  interface MemoryPressureMonitorBinding {
+    createMemoryPressureMonitor(): NodeJS.EventEmitter;
+    getCurrentPressureLevel(): 'none' | 'moderate' | 'critical';
+    notifyMemoryPressure(level: 'none' | 'moderate' | 'critical'): void;
+  }
+
   interface PowerMonitorBinding extends Electron.PowerMonitor {
     createPowerMonitor(): PowerMonitorBinding;
     setListeningForShutdown(listening: boolean): void;
@@ -267,6 +273,7 @@ declare namespace NodeJS {
     _linkedBinding(name: 'electron_browser_global_shortcut'): { createGlobalShortcut(): Electron.GlobalShortcut };
     _linkedBinding(name: 'electron_browser_image_view'): { ImageView: any };
     _linkedBinding(name: 'electron_browser_in_app_purchase'): { inAppPurchase: Electron.InAppPurchase };
+    _linkedBinding(name: 'electron_browser_memory_pressure_monitor'): MemoryPressureMonitorBinding;
     _linkedBinding(name: 'electron_browser_menu'): { Menu: typeof Electron.Menu; MenuItem: typeof Electron.MenuItem };
     _linkedBinding(name: 'electron_browser_message_port'): { MessageChannelMain: typeof Electron.MessageChannelMain };
     _linkedBinding(name: 'electron_browser_native_theme'): { nativeTheme: Electron.NativeTheme };

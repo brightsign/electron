@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <tbashir@brightsign.biz>
+Date: Thu, 30 Apr 2026 16:29:27 +0100
+Subject: Brightsign: Add MemoryPressureListenerTag for Electron
+ MemoryPressureMonitor
+
+Add kElectronMemoryPressureMonitor to MemoryPressureListenerTag (= 71)
+to support the Electron MemoryPressureMonitor API after the
+migration to subclass-based MemoryPressureListener and cppgc-managed
+gin::Wrappable objects.
+
+diff --git a/base/memory/memory_pressure_listener.h b/base/memory/memory_pressure_listener.h
+index c60284311f021af2dec3237a742602f383c750dd..f776a44b690a18e4f94bfb11bf55c07a98a7ecee 100644
+--- a/base/memory/memory_pressure_listener.h
++++ b/base/memory/memory_pressure_listener.h
+@@ -97,6 +97,7 @@ enum class MemoryPressureListenerTag {
+   kGrShaderCache = 68,
+   kMemoryPressureListenerPolicy = 69,
+   kLongScreenshotsTabService = 70,
++  kElectronMemoryPressureMonitor = 71,
+ };
+ 
+ // base::MemoryPressureListener is deprecated. Use base::MemoryConsumer instead.

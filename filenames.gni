@@ -311,6 +311,8 @@ filenames = {
     "shell/browser/api/electron_api_ipc_dispatch.h",
     "shell/browser/api/electron_api_ipc_event.cc",
     "shell/browser/api/electron_api_ipc_event.h",
+    "shell/browser/api/electron_api_memory_pressure_monitor.cc",
+    "shell/browser/api/electron_api_memory_pressure_monitor.h",
     "shell/browser/api/electron_api_menu.cc",
     "shell/browser/api/electron_api_menu.h",
     "shell/browser/api/electron_api_menu_item.cc",
