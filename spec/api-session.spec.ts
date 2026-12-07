@@ -62,6 +62,32 @@ describe('session module', { retry: 0 }, () => {
     });
   });
 
+  describe('session.fromPath(path, { quota })', () => {
+    let tmpPath: string;
+    beforeEach(() => {
+      tmpPath = fs.mkdtempSync(path.join(os.tmpdir(), 'electron-session-quota-'));
+    });
+    afterEach(async () => {
+      await closeAllWindows();
+      fs.rmSync(tmpPath, { recursive: true, force: true });
+    });
+
+    const quota = 256000;
+    const readStorageQuota = async (ses: Session): Promise<number> => {
+      const w = new BrowserWindow({ show: false, webPreferences: { session: ses } });
+      await w.loadFile(path.join(fixtures, 'api', 'localstorage.html'));
+      return w.webContents.executeJavaScript('navigator.storage.estimate().then(estimate => estimate.quota)');
+    };
+
+    it('reports the quota as the storage quota', async () => {
+      expect(await readStorageQuota(session.fromPath(tmpPath, { cache: true, quota }))).toBe(quota);
+    });
+
+    it('reports the volume space without a quota', async () => {
+      expect(await readStorageQuota(session.fromPath(tmpPath))).toBeGreaterThan(quota);
+    });
+  });
+
   describe('ses.cookies', () => {
     const name = '0';
     const value = '0';

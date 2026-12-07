@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <120014322+t-bashir-bs@users.noreply.github.com>
+Date: Fri, 19 Apr 2024 17:36:50 +0100
+Subject: feat:(backported) add storage quota capability for partitions
+
+Let the embedder set a storage quota for a storage partition. The
+partition's quota manager then reports at most that much available
+space, so quota (navigator.storage.estimate()) and eviction work against
+it instead of the volume's free space. Electron uses it for
+session.fromPath()'s quota option. OS-14197.
+
+The embedder answers BrowserContext::GetStorageQuota(config) when the
+partition is created. StoragePartitionImpl::Initialize() passes the value
+to QuotaManagerImpl::SetStorageCapacityOverride() on the IO thread, where
+the quota manager lives; that runs after the QuotaContext's own
+initialization task and before any quota request.
+
+For Electron 46 this replaces the 42 version, which carried the quota in
+StoragePartitionConfig. That made the quota part of the config's
+equality and ordering, so it also needed a patch that reverted
+StoragePartitionConfig's defaulted comparison operators
+(brightsign_storagepartitionconfig_revert_modernize_equality.patch),
+and the quota only applied if Electron's lookup created the default
+partition before content's own CreateDefault() lookup did.
+
+diff --git a/content/browser/browser_context.cc b/content/browser/browser_context.cc
+index ef1e76c8b91238f7025ab925e7f34146e149bfa3..2e12db2e00b5695b3ae2911df0f8fd1003f46246 100644
+--- a/content/browser/browser_context.cc
++++ b/content/browser/browser_context.cc
+@@ -197,6 +197,11 @@ StoragePartition* BrowserContext::GetDefaultStoragePartition() {
+   return GetStoragePartition(StoragePartitionConfig::CreateDefault(this));
+ }
+ 
++std::optional<int64_t> BrowserContext::GetStorageQuota(
++    const StoragePartitionConfig& config) const {
++  return std::nullopt;
++}
++
+ scoped_refptr<network::SharedURLLoaderFactory>
+ BrowserContext::GetURLLoaderFactory() {
+   return GetDefaultStoragePartition()->GetURLLoaderFactoryForBrowserProcess();
+diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
+index 9ff3f4f4049789a90a7fa060b25644134bed798d..07b8e98a82432c425fcbabe7278232f7ffd4a842 100644
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -1417,6 +1417,15 @@ void StoragePartitionImpl::Initialize(
+                           weak_factory_.GetWeakPtr()),
+       report_static_storage_quota);
+   quota_manager_ = quota_context_->quota_manager();
++  if (std::optional<int64_t> storage_quota =
++          browser_context_->GetStorageQuota(config_)) {
++    // The quota manager lives on the IO thread. This runs after the
++    // QuotaContext's own initialization task and before any quota request.
++    GetIOThreadTaskRunner({})->PostTask(
++        FROM_HERE,
++        base::BindOnce(&storage::QuotaManagerImpl::SetStorageCapacityOverride,
++                       quota_manager_, *storage_quota));
++  }
+   scoped_refptr<storage::QuotaManagerProxy> quota_manager_proxy =
+       quota_manager_->proxy();
+ 
+diff --git a/content/public/browser/browser_context.h b/content/public/browser/browser_context.h
+index 7e1f7dac93de21ef83ec18d9335bc38ac22b8bd2..6a348f16277b838efbc44d0cb984ce58122580a1 100644
+--- a/content/public/browser/browser_context.h
++++ b/content/public/browser/browser_context.h
+@@ -462,6 +462,13 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
+   // Returns a special storage policy implementation, or nullptr.
+   virtual storage::SpecialStoragePolicy* GetSpecialStoragePolicy() = 0;
+ 
++  // Storage quota, in bytes, for the storage partition with `config`. The
++  // partition's quota manager reports at most this much available space, so
++  // quota and eviction work against it instead of the volume's free space.
++  // std::nullopt (the default) keeps the volume's free space. OS-14197.
++  virtual std::optional<int64_t> GetStorageQuota(
++      const StoragePartitionConfig& config) const;
++
+   // Returns the platform notification service, capable of displaying Web
+   // Notifications to the user. The embedder can return a nullptr if they don't
+   // support this functionality. Must be called on the UI thread.
+diff --git a/storage/browser/quota/quota_manager_impl.cc b/storage/browser/quota/quota_manager_impl.cc
+index aa2389609d5002b71d1a5f52a092c74b4d4eddea..8ddc3637940b11850f5ddebbb2044fd13a5aef98 100644
+--- a/storage/browser/quota/quota_manager_impl.cc
++++ b/storage/browser/quota/quota_manager_impl.cc
+@@ -2644,9 +2644,18 @@ void QuotaManagerImpl::ContinueIncognitoGetStorageCapacity(
+       .available = base::ByteSize(static_cast<uint64_t>(available_space))});
+ }
+ 
++void QuotaManagerImpl::SetStorageCapacityOverride(int64_t bytes) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  storage_capacity_override_ = bytes;
++}
++
+ void QuotaManagerImpl::DidGetStorageCapacity(
+     base::SysInfo::DiskSpaceInfo disk_space) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (storage_capacity_override_) {
++    disk_space.available =
++        base::ByteSize(static_cast<uint64_t>(*storage_capacity_override_));
++  }
+   cached_disk_stats_for_storage_pressure_ = {base::TimeTicks::Now(),
+                                              disk_space};
+   storage_capacity_callbacks_.Run(disk_space);
+diff --git a/storage/browser/quota/quota_manager_impl.h b/storage/browser/quota/quota_manager_impl.h
+index 811f7b6472eb44c4aa8a085b10cc0c85ed6058c1..b14c055ae94370666b9dab7592fc5e368f43284b 100644
+--- a/storage/browser/quota/quota_manager_impl.h
++++ b/storage/browser/quota/quota_manager_impl.h
+@@ -456,6 +456,10 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) QuotaManagerImpl
+   // the quota for syncable storage. (http://crbug.com/155488)
+   static int64_t kSyncableStorageDefaultStorageKeyQuota;
+ 
++  // Reports at most `bytes` of available space for this manager's volume,
++  // so quota and eviction treat it as the free space. OS-14197.
++  void SetStorageCapacityOverride(int64_t bytes);
++
+   void SetGetVolumeInfoFnForTesting(GetVolumeInfoFn fn) {
+     get_volume_info_fn_ = fn;
+   }
+@@ -835,6 +839,9 @@ class COMPONENT_EXPORT(STORAGE_BROWSER) QuotaManagerImpl
+   // QuotaManagerImpl::GetVolumeInfo.
+   GetVolumeInfoFn get_volume_info_fn_;
+ 
++  // Set by SetStorageCapacityOverride().
++  std::optional<int64_t> storage_capacity_override_;
++
+   // Whether to report static values for storage quota estimate APIs.
+   const bool report_static_storage_quota_;
+ 
