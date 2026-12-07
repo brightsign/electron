@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <tbashir@brightsign.biz>
+Date: Fri, 5 Jan 2024 15:16:40 +0000
+Subject: OS-16547: patch mime sniffer for html utf8 bom, svg and xml comments
+
+Change to the mime sniffer to recognise html files with a utf8 bom, svg files and
+xml files with comments.
+Cherry picked from QtWebEngine change IDs:
+I11c9915a4c23155fc8b8b4e405b69ed48821db5a
+I7ee3558529c24a08b22b1ad3a4a9d6df73174cdd
+I6d9a40bb65b8ff4d44e4e5b6d850f1a728768feb
+
+Includes an additional change missing from QtWebEngine version to stop the binary sniffer changing the mime type of text/xml files to text/plain.
+
+diff --git a/net/base/mime_sniffer.cc b/net/base/mime_sniffer.cc
+index 87ef71aff6ea733898cbe527a21d690d83d57c57..6e38b9428574f76e1b65d8e53e8312740037a88d 100644
+--- a/net/base/mime_sniffer.cc
++++ b/net/base/mime_sniffer.cc
+@@ -98,6 +98,7 @@
+ #include "base/containers/span.h"
+ #include "base/notreached.h"
+ #include "base/strings/string_util.h"
++#include "base/strings/whitespace_constants.h"
+ #include "build/build_config.h"
+ #include "net/http/http_response_headers.h"
+ #include "url/gurl.h"
+@@ -381,8 +382,17 @@ bool SniffForHTML(std::string_view content,
+ 
+   // We adopt a strategy similar to that used by Mozilla to sniff HTML tags,
+   // but with some modifications to better match the HTML5 spec.
+-  std::string_view trimmed =
+-      base::TrimWhitespaceASCII(content, base::TRIM_LEADING);
++  // Skip a byte order mark (UTF-8, UTF-16BE or UTF-16LE) first.
++  std::string_view trimmed = content;
++  for (std::string_view bom : {std::string_view(base::kUtf8ByteOrderMark),
++                               std::string_view("\xFE\xFF"),
++                               std::string_view("\xFF\xFE")}) {
++    if (base::StartsWith(trimmed, bom)) {
++      trimmed.remove_prefix(bom.size());
++      break;
++    }
++  }
++  trimmed = base::TrimWhitespaceASCII(trimmed, base::TRIM_LEADING);
+ 
+   // |trimmed| now starts at first non-whitespace character (or is empty).
+   return CheckForMagicNumbers(trimmed, kSniffableTags, result);
+@@ -518,6 +528,7 @@ bool SniffForInvalidOfficeDocs(std::string_view content, std::string* result) {
+ constexpr MagicNumber kMagicXML[] = {
+     MagicNumber::CaseInsensitive("application/atom+xml", "<feed"),
+     MagicNumber::CaseInsensitive("application/rss+xml", "<rss"),
++    MagicNumber::CaseInsensitive("image/svg+xml", "<svg"),
+ };
+ 
+ // Returns true and sets result if the content appears to contain XHTML or a
+@@ -557,6 +568,18 @@ bool SniffXML(std::string_view content,
+       continue;
+     }
+ 
++    // Skip comments.
++    constexpr std::string_view kCommentEnd = "-->";
++    if (base::StartsWith(current, "<!--")) {
++      const size_t comment_end = current.find(kCommentEnd);
++      if (comment_end == std::string_view::npos) {
++        // A truncated or unterminated comment hides any magic.
++        return false;
++      }
++      pos += comment_end + kCommentEnd.size();
++      continue;
++    }
++
+     if (CheckForMagicNumbers(current, kMagicXML, result)) {
+       return true;
+     }
+@@ -734,6 +757,9 @@ bool SniffMimeType(std::string_view content,
+   // Cache information about the type_hint
+   const bool hint_is_unknown_mime_type = IsUnknownMimeType(type_hint);
+ 
++  // Did SniffForHtml() detect XML?
++  bool sniffed_xml = false;
++
+   // First check for HTML, unless it's a file URL and
+   // |force_sniff_file_url_for_html| is kDisabled.
+   if (hint_is_unknown_mime_type &&
+@@ -743,7 +769,12 @@ bool SniffMimeType(std::string_view content,
+     // type, or if the type it did supply indicates that it doesn't know what
+     // the type should be.
+     if (SniffForHTML(content, &have_enough_content, result)) {
+-      return true;  // We succeeded in sniffing HTML.  No more content needed.
++      if (*result != "text/xml") {
++        return true;  // We succeeded in sniffing HTML.  No more content needed.
++      }
++      // The HTML sniffer found XML; keep going in case it is SVG or another
++      // XML subtype.
++      sniffed_xml = true;
+     }
+   }
+ 
+@@ -754,7 +785,7 @@ bool SniffMimeType(std::string_view content,
+   // 3. The type is "text/plain" which is the default on some web servers and
+   //    could be indicative of a mis-configuration that we shield the user from.
+   const bool hint_is_text_plain = (type_hint == "text/plain");
+-  if (hint_is_unknown_mime_type || hint_is_text_plain) {
++  if ((hint_is_unknown_mime_type || hint_is_text_plain) && !sniffed_xml) {
+     if (!SniffBinary(content, &have_enough_content, result)) {
+       // If the server said the content was text/plain and it doesn't appear
+       // to be binary, then we trust it.
+@@ -765,13 +796,17 @@ bool SniffMimeType(std::string_view content,
+   }
+ 
+   // If we have plain XML, sniff XML subtypes.
+-  if (type_hint == "text/xml" || type_hint == "application/xml") {
++  if (type_hint == "text/xml" || type_hint == "application/xml" || sniffed_xml) {
+     // We're not interested in sniffing these types for images and the like.
+     // Instead, we're looking explicitly for a feed.  If we don't find one
+     // we're done and return early.
+     if (SniffXML(content, &have_enough_content, result)) {
+       return true;
+     }
++    if (sniffed_xml) {
++      // The HTML sniffer detected XML, so report that.
++      return true;
++    }
+     return have_enough_content;
+   }
+ 
