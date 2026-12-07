@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tariq Bashir <120014322+t-bashir-bs@users.noreply.github.com>
+Date: Thu, 27 Feb 2025 14:29:55 +0000
+Subject: OS-17051: Short-circuit same origin check for frame load if
+ websecurity is disabled
+
+Disable the same origin check for frame loads if web security is disabled.
+This is to allow the loading of iframes from different origins when web
+security is disabled.
+
+This is a cherry pick of https://cam-gerrit.brightsign.info/c/qtwebengine-chromium/+/6236
+
+diff --git a/content/browser/renderer_host/ancestor_throttle.cc b/content/browser/renderer_host/ancestor_throttle.cc
+index b3d23b5abb2de773873ec959d865c61b129e9f45..d9c4e7630e628196d05d9c4abb755a6a8e47650c 100644
+--- a/content/browser/renderer_host/ancestor_throttle.cc
++++ b/content/browser/renderer_host/ancestor_throttle.cc
+@@ -25,6 +25,7 @@
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/navigation_throttle.h"
+ #include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_client.h"
+ #include "net/http/http_response_headers.h"
+ #include "services/network/public/cpp/content_security_policy/content_security_policy.h"
+@@ -299,8 +300,14 @@ AncestorThrottle::CheckResult AncestorThrottle::EvaluateXFrameOptions(
+       RenderFrameHostImpl* parent = GetParentForFrameAncestors(
+           request, request->frame_tree_node()->current_frame_host());
+       url::Origin current_origin = url::Origin::Create(url);
++      // With web security disabled, frames may load across origins.
++      WebContents* web_contents = request->GetWebContents();
++      const bool web_security_enabled =
++          !web_contents ||
++          web_contents->GetOrCreateWebPreferences().web_security_enabled;
+       while (parent) {
+-        if (!parent->GetLastCommittedOrigin().IsSameOriginWith(
++        if (web_security_enabled &&
++            !parent->GetLastCommittedOrigin().IsSameOriginWith(
+                 current_origin)) {
+           if (logging == LoggingDisposition::LOG_TO_CONSOLE) {
+             ConsoleErrorXFrameOptions(disposition, url);

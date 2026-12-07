@@ -392,6 +392,45 @@ describe('web security', () => {
     expect(response).toBe('passed');
   });
 
+  describe('X-Frame-Options: SAMEORIGIN', () => {
+    let framedServer: http.Server;
+    let framedUrl: string;
+    beforeAll(async () => {
+      framedServer = http.createServer((req, res) => {
+        res.setHeader('Content-Type', 'text/html');
+        res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+        res.end('<body>framed</body>');
+      });
+      framedUrl = (await listen(framedServer)).url;
+    });
+    afterAll(() => {
+      framedServer.close();
+    });
+
+    // Loads `framedUrl` in an iframe of a cross-origin page, and returns the
+    // error codes of failed frame loads and the frame's text.
+    async function loadFramed(webSecurity: boolean) {
+      const w = new BrowserWindow({ show: false, webPreferences: { webSecurity } });
+      const errorCodes: number[] = [];
+      w.webContents.on('did-fail-load', (event, errorCode) => {
+        errorCodes.push(errorCode);
+      });
+      await w.loadURL(`data:text/html,<iframe src="${framedUrl}"></iframe>`);
+      const [frame] = w.webContents.mainFrame.frames;
+      const text = errorCodes.length ? '' : await frame.executeJavaScript('document.body.textContent');
+      return { errorCodes, text };
+    }
+
+    it('blocks a cross-origin frame when web security is not disabled', async () => {
+      const { errorCodes } = await loadFramed(true);
+      expect(errorCodes).toEqual([-27]); // ERR_BLOCKED_BY_RESPONSE
+    });
+
+    it('allows a cross-origin frame when web security is disabled', async () => {
+      expect(await loadFramed(false)).toEqual({ errorCodes: [], text: 'framed' });
+    });
+  });
+
   describe('accessing file://', () => {
     async function loadFile(w: BrowserWindow) {
       const thisFile = url.format({
