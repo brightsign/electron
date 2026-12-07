@@ -107,7 +107,9 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/platform/platform_handle.h"
 #include "mojo/public/cpp/system/platform_handle.h"
+#include "net/base/io_buffer.h"
 #include "net/base/net_errors.h"
+#include "net/cookies/site_for_cookies.h"
 #include "printing/buildflags/buildflags.h"
 #include "services/network/public/cpp/web_sandbox_flags.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"
@@ -132,6 +134,7 @@
 #include "shell/browser/electron_permission_manager.h"
 #include "shell/browser/file_select_helper.h"
 #include "shell/browser/file_system_access/file_system_access_web_contents_helper.h"
+#include "shell/browser/media/media_resource_getter_impl.h"
 #include "shell/browser/microtasks_runner.h"
 #include "shell/browser/native_window.h"
 #include "shell/browser/osr/osr_render_widget_host_view.h"
@@ -173,6 +176,7 @@
 #include "shell/common/gin_helper/dictionary.h"
 #include "shell/common/gin_helper/error_thrower.h"
 #include "shell/common/gin_helper/handle.h"
+#include "shell/common/gin_helper/locker.h"
 #include "shell/common/gin_helper/object_template_builder.h"
 #include "shell/common/gin_helper/promise.h"
 #include "shell/common/gin_helper/reply_channel.h"
@@ -203,6 +207,7 @@
 #include "ui/gfx/image/image_skia.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 #include "url/url_constants.h"
 #include "v8/include/cppgc/allocation.h"
 #include "v8/include/v8-cppgc.h"
@@ -1638,6 +1643,7 @@ class WebContents::NativeLifecycle final
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
     script_executor_.reset();
 #endif
+    media_resource_getter_.reset();
     contents_.Clear();
   }
 
@@ -1654,6 +1660,8 @@ class WebContents::NativeLifecycle final
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
   std::unique_ptr<extensions::ScriptExecutor> script_executor_;
 #endif
+  // Created by the first getBlobData() or getMediaResource() call.
+  std::unique_ptr<MediaResourceGetterImpl> media_resource_getter_;
   base::WeakPtr<NativeWindow> owner_window_;
   base::ScopedClosureRunner background_throttling_registration_;
   raw_ptr<content::RenderFrameHost> fullscreen_frame_ = nullptr;
@@ -4605,6 +4613,100 @@ v8::Local<v8::Promise> WebContents::SavePage(
   return handle;
 }
 
+namespace {
+
+void ResolveBlobData(gin_helper::Promise<v8::Local<v8::Value>> promise,
+                     scoped_refptr<net::IOBufferWithSize> data) {
+  v8::Isolate* isolate = promise.isolate();
+  // Gone at shutdown, when an unfinished read is dropped.
+  if (!isolate)
+    return;
+  gin_helper::Locker locker(isolate);
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = promise.GetContext();
+  if (context.IsEmpty())
+    return;
+  v8::Context::Scope context_scope(context);
+  if (data) {
+    promise.Resolve(electron::Buffer::Copy(isolate, data->span())
+                        .ToLocalChecked()
+                        .As<v8::Value>());
+  } else {
+    promise.Resolve(v8::Null(isolate).As<v8::Value>());
+  }
+}
+
+void ResolveMediaResource(gin_helper::Promise<gin_helper::Dictionary> promise,
+                          const std::string& cookie,
+                          const std::u16string& username,
+                          const std::u16string& password) {
+  v8::Isolate* isolate = promise.isolate();
+  if (!isolate)
+    return;
+  gin_helper::Locker locker(isolate);
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = promise.GetContext();
+  if (context.IsEmpty())
+    return;
+  v8::Context::Scope context_scope(context);
+  auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
+  dict.Set("username", username);
+  dict.Set("password", password);
+  dict.Set("cookie", cookie);
+  promise.Resolve(dict);
+}
+
+}  // namespace
+
+MediaResourceGetterImpl* WebContents::GetMediaResourceGetter() {
+  if (!web_contents())
+    return nullptr;
+  auto& getter = native_lifecycle_->media_resource_getter_;
+  if (!getter)
+    getter = std::make_unique<MediaResourceGetterImpl>(GetBrowserContext());
+  return getter.get();
+}
+
+v8::Local<v8::Promise> WebContents::GetBlobData(v8::Isolate* isolate,
+                                                const std::string& blob_url,
+                                                uint64_t location,
+                                                uint64_t size) {
+  gin_helper::Promise<v8::Local<v8::Value>> promise(isolate);
+  v8::Local<v8::Promise> handle = promise.GetHandle();
+
+  MediaResourceGetterImpl* getter = GetMediaResourceGetter();
+  if (!getter) {
+    promise.Resolve(v8::Null(isolate).As<v8::Value>());
+    return handle;
+  }
+  getter->ReadMediaData(GURL(blob_url), location, size,
+                        base::BindOnce(&ResolveBlobData, std::move(promise)));
+  return handle;
+}
+
+v8::Local<v8::Promise> WebContents::GetMediaResource(
+    v8::Isolate* isolate,
+    const std::string& url,
+    const std::string& url_for_cookies,
+    const std::string& origin) {
+  gin_helper::Promise<gin_helper::Dictionary> promise(isolate);
+  v8::Local<v8::Promise> handle = promise.GetHandle();
+
+  MediaResourceGetterImpl* getter = GetMediaResourceGetter();
+  if (!getter) {
+    ResolveMediaResource(std::move(promise), std::string(), std::u16string(),
+                         std::u16string());
+    return handle;
+  }
+  // The main frame's cookie policy and network partition apply.
+  getter->GetMediaResource(
+      web_contents()->GetPrimaryMainFrame()->GetGlobalId(), GURL(url),
+      net::SiteForCookies::FromUrl(GURL(url_for_cookies)),
+      url::Origin::Create(GURL(origin)),
+      base::BindOnce(&ResolveMediaResource, std::move(promise)));
+  return handle;
+}
+
 void WebContents::OpenDevTools(gin::Arguments* args) {
   if (type_ == Type::kRemote)
     return;
@@ -6711,6 +6813,8 @@ void WebContents::FillObjectTemplate(v8::Isolate* isolate,
       .SetProperty<&WebContents::GetUserAgent, &WebContents::SetUserAgent>(
           "userAgent")
       .SetMethod<&WebContents::SavePage>("savePage")
+      .SetMethod<&WebContents::GetBlobData>("getBlobData")
+      .SetMethod<&WebContents::GetMediaResource>("getMediaResource")
       .SetMethod<&WebContents::OpenDevTools>("openDevTools")
       .SetMethod<&WebContents::CloseDevTools>("closeDevTools")
       .SetMethod<&WebContents::IsDevToolsOpened>("isDevToolsOpened")

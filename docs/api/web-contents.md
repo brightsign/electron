@@ -1172,6 +1172,41 @@ const win = new BrowserWindow()
 win.loadFile('src/index.html')
 ```
 
+#### `contents.getBlobData(blobUrl, location, size)`
+
+* `blobUrl` string - A `blob:` URL that a page in this session created.
+* `location` Integer - The offset in the blob to read from, in bytes.
+* `size` Integer - The number of bytes to read.
+
+Returns `Promise<Buffer | null>` - Resolves with the bytes of the blob from
+`location`, which are fewer than `size` if the blob ends first. Resolves with
+`null` if `blobUrl` doesn't refer to a blob, for example because it has been
+revoked, or if `location` is past the end of the blob.
+
+Use this to read media that a page provides as a blob, for a media player
+outside of Chromium.
+
+#### `contents.getMediaResource(url, urlForCookies, origin)`
+
+* `url` string - The URL of the media resource.
+* `urlForCookies` string - The URL of the site that the request is made for,
+  which decides whether `SameSite` cookies are sent. An empty string sends no
+  `SameSite` cookies.
+* `origin` string - The origin of the top-level page.
+
+Returns `Promise<Object>` - Resolves with what the page would authenticate a
+request for `url` with:
+
+* `cookie` string - The value of the `Cookie` header. It is empty if there
+  are no cookies to send.
+* `username` string - The user name of the basic authentication credentials
+  cached for `url`, or an empty string.
+* `password` string - The password of those credentials, or an empty string.
+
+Use this to fetch media for a media player outside of Chromium with the
+page's cookies and HTTP authentication. The cookie policy of the main frame
+applies.
+
 #### `contents.downloadURL(url[, options])`
 
 * `url` string

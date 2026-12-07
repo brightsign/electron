@@ -110,6 +110,7 @@ class DevToolsContextMenu;
 class DraggableRegionDebugger;
 class ElectronBrowserContext;
 class InspectableWebContents;
+class MediaResourceGetterImpl;
 class WebContentsZoomController;
 class WebViewGuestDelegate;
 class NativeWindow;
@@ -260,6 +261,14 @@ class WebContents final : public gin::Wrappable<WebContents>,
   void SetLanguage(const std::string& language);
   v8::Local<v8::Promise> SavePage(const base::FilePath& full_file_path,
                                   const content::SavePageType& save_type);
+  v8::Local<v8::Promise> GetBlobData(v8::Isolate* isolate,
+                                     const std::string& blob_url,
+                                     uint64_t location,
+                                     uint64_t size);
+  v8::Local<v8::Promise> GetMediaResource(v8::Isolate* isolate,
+                                          const std::string& url,
+                                          const std::string& url_for_cookies,
+                                          const std::string& origin);
   void OpenDevTools(gin::Arguments* args);
   void CloseDevTools();
   bool IsDevToolsOpened();
@@ -784,6 +793,9 @@ class WebContents final : public gin::Wrappable<WebContents>,
   void DevToolsResized() override;
 
   ElectronBrowserContext* GetBrowserContext() const;
+
+  // Returns null once the native WebContents is gone.
+  MediaResourceGetterImpl* GetMediaResourceGetter();
 
   void Dispose();
   void DetachNativeCallbacks();
