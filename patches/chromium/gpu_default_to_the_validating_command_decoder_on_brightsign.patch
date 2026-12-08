@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caner Altinbasak <cal@brightsign.biz>
+Date: Tue, 8 Dec 2026 14:15:54 +0000
+Subject: gpu: Default to the validating command decoder on BrightSign
+
+BrightSign renders with the driver's own GLES2 (--use-gl=egl) rather
+than ANGLE, so the GPU process must use the validating command decoder:
+the passthrough decoder CHECK-fails in
+GLES2DecoderPassthroughImpl::Initialize() unless the GL implementation is
+EGL/ANGLE. gpu_enable_validating_command_decoder_for_brightsign_builds.patch
+builds the validating decoder for BrightSign, which was enough while
+kDefaultPassthroughCommandDecoder was disabled by default.
+
+Chromium 150 enabled kDefaultPassthroughCommandDecoder by default
+(2a435569f0c57, "Set the PassthroughCommandDecoder as enabled by
+default"), so the passthrough decoder is selected again and the first
+GLES2 command buffer (e.g. YouTube's MSE playback) kills the in-process
+GPU thread with SIGTRAP.
+
+Keep the feature disabled by default outside Android. Off Android the
+validating decoder is only built for BrightSign, so this leaves upstream
+platforms unchanged. --use-cmd-decoder still overrides it.
+
+diff --git a/ui/gl/gl_features.cc b/ui/gl/gl_features.cc
+index b1067d289fe17baa53d9130931b70b59ddc5d0fc..2cd76616fea67aad763b8867e2c715e1af0d193e 100644
+--- a/ui/gl/gl_features.cc
++++ b/ui/gl/gl_features.cc
+@@ -105,8 +105,15 @@ BASE_FEATURE(kGpuVsync, base::FEATURE_ENABLED_BY_DEFAULT);
+ // the --use-cmd-decoder=passthrough or --use-cmd-decoder=validating flags.
+ // Feature lives in ui/gl because it affects the GL binding initialization on
+ // platforms that would otherwise not default to using EGL bindings.
++#if BUILDFLAG(IS_ANDROID)
+ BASE_FEATURE(kDefaultPassthroughCommandDecoder,
+              base::FEATURE_ENABLED_BY_DEFAULT);
++#else
++// BrightSign renders with the driver's GLES2, which the passthrough decoder
++// cannot use without ANGLE.
++BASE_FEATURE(kDefaultPassthroughCommandDecoder,
++             base::FEATURE_DISABLED_BY_DEFAULT);
++#endif  // BUILDFLAG(IS_ANDROID)
+ #endif  // BUILDFLAG(ENABLE_VALIDATING_COMMAND_DECODER)
+ 
+ 
