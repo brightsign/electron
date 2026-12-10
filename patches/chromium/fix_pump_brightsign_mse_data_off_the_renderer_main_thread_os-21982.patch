@@ -1,0 +1,779 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Caner Altinbasak <cal@brightsign.biz>
+Date: Thu, 10 Dec 2026 15:12:54 +0000
+Subject: fix: Pump BrightSign MSE data off the renderer main thread OS-21982
+
+WebMediaPlayerBrightsign moved MSE data to the video player from an 8 ms
+timer on the renderer main thread, one access unit per stream per tick.
+YouTube keeps the main thread busy for many seconds after playback
+starts, so bs received only a second or two of data while MSE held tens
+of seconds, underflowed and ended the stream.
+
+Each demuxer stream now has its own pump on a ThreadPool sequence. Reads
+are chained from the read callbacks while the stream is less than 5 s
+ahead of the playback position, which VidPlayerListenerProxy now stores
+atomically as libvid reports it.
+
+Writes to the video player FIFOs block until bs reads them, and bs can
+stop reading one stream, for example when its audio decoder cannot be
+connected to the mixer. The write therefore runs with no lock held, on
+the pump of that stream only, holding a reference to the stream proxy.
+A stalled audio FIFO no longer stops video, and destroying the player
+no longer waits for a write that will never complete. The write fails
+once bs stops the stream.
+
+The stream proxy is now released when the player is destroyed, which
+also closes its FIFOs. Previously every destroyed player leaked them.
+
+diff --git a/third_party/blink/renderer/platform/media/brightsign/video_player_proxy.cc b/third_party/blink/renderer/platform/media/brightsign/video_player_proxy.cc
+index c6578ef8f305f9822e370f64a6371c21dd4e3a77..016ac2c778c3a13350758e4337c440a6fcdbdbcc 100644
+--- a/third_party/blink/renderer/platform/media/brightsign/video_player_proxy.cc
++++ b/third_party/blink/renderer/platform/media/brightsign/video_player_proxy.cc
+@@ -1,5 +1,7 @@
+ #include "third_party/blink/renderer/platform/media/brightsign/video_player_proxy.h"
+ 
++#include <algorithm>
++
+ #include "base/functional/bind.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
+@@ -18,6 +20,15 @@ VidPlayerListenerProxy::VidPlayerListenerProxy(
+ 
+ VidPlayerListenerProxy::~VidPlayerListenerProxy() {}
+ 
++uint64_t VidPlayerListenerProxy::PositionPts() const {
++  return std::max<int64_t>(position_us_.load(std::memory_order_relaxed), 0) *
++         9 / 100;
++}
++
++void VidPlayerListenerProxy::SetPosition(std::chrono::microseconds position) {
++  position_us_.store(position.count(), std::memory_order_relaxed);
++}
++
+ void VidPlayerListenerProxy::ErrorCallback(enum VidPlayerErrorCode error_code,
+                                      const char* message) {
+   main_task_runner_->PostTask(
+@@ -51,6 +62,7 @@ void VidPlayerListenerProxy::LoadCallback(
+ 
+ void VidPlayerListenerProxy::SeekCompletedCallback(
+     std::chrono::microseconds current_time) {
++  SetPosition(current_time);
+   main_task_runner_->PostTask(
+       FROM_HERE, base::BindOnce(&WebMediaPlayerBrightsign::SeekCompletedCallback,
+                                 web_media_player_, current_time));
+@@ -68,6 +80,7 @@ void VidPlayerListenerProxy::VideoSizeChangedCallback(uint32_t width,
+ void VidPlayerListenerProxy::PlaybackPositionUpdatedCallback(
+     std::chrono::microseconds current_time,
+     const VidPlayerDecodeStatistics &decode_stats) {
++  SetPosition(current_time);
+   main_task_runner_->PostTask(
+       FROM_HERE,
+       base::BindOnce(&WebMediaPlayerBrightsign::PlaybackPositionUpdatedCallback,
+@@ -82,6 +95,7 @@ void VidPlayerListenerProxy::DurationChangedCallback(
+ }
+ 
+ void VidPlayerListenerProxy::ReleasedCallback() {
++  SetPosition(std::chrono::microseconds(0));
+   main_task_runner_->PostTask(
+       FROM_HERE,
+       base::BindOnce(&WebMediaPlayerBrightsign::ReleasedCallback, web_media_player_));
+diff --git a/third_party/blink/renderer/platform/media/brightsign/video_player_proxy.h b/third_party/blink/renderer/platform/media/brightsign/video_player_proxy.h
+index 7f9dabb4a3b459f5519cf774298bf77be6d9556e..923393cca1f8c7af008438694748cd3f0c97be8c 100644
+--- a/third_party/blink/renderer/platform/media/brightsign/video_player_proxy.h
++++ b/third_party/blink/renderer/platform/media/brightsign/video_player_proxy.h
+@@ -2,6 +2,8 @@
+ #define MEDIA_BLINK_VID_PLAYER_PROXY_H
+ 
+ #include <libvid/vid_player_c_bindings.h>
++#include <atomic>
++#include <chrono>
+ #include <map>
+ #include "base/memory/weak_ptr.h"
+ 
+@@ -41,9 +43,14 @@ class VidPlayerListenerProxy {
+   void SubtitleUpdatedCallback(const std::vector< std::map<std::string, std::string> >& text_tracks);
+   void TextureMailboxReadyCallback(const VidPlayerMailboxData& mbox);
+ 
++  // The latest playback position, in 90 kHz units, readable on any thread.
++  uint64_t PositionPts() const;
++  void SetPosition(std::chrono::microseconds position);
++
+  private:
+   const scoped_refptr<base::SingleThreadTaskRunner> main_task_runner_;
+   base::WeakPtr<WebMediaPlayerBrightsign> web_media_player_;
++  std::atomic<int64_t> position_us_{0};
+ };
+ }  // namespace blink
+ 
+diff --git a/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.cc b/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.cc
+index e4002d088e45a5a50ca153424036dd9d96ca2ff0..579ce8f9a88c3ed9df913d3902b3fa2c1d47abbc 100644
+--- a/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.cc
++++ b/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.cc
+@@ -9,8 +9,14 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/command_line.h"
++#include "base/memory/ref_counted.h"
++#include "base/memory/ref_counted_delete_on_sequence.h"
++#include "base/synchronization/lock.h"
+ #include "base/task/bind_post_task.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
++#include "base/thread_annotations.h"
++#include "base/threading/scoped_blocking_call.h"
+ #include "base/time/default_tick_clock.h"
+ #include "base/time/time.h"
+ #include "cc/layers/video_layer.h"
+@@ -44,6 +50,11 @@ namespace {
+ // playback has stalled. Position updates arrive every 200 ms.
+ constexpr base::TimeDelta kMaxInterpolation = base::Milliseconds(300);
+ 
++// How far ahead of the video player's position to submit MSE data, in 90 kHz
++// units.
++constexpr uint64_t kPumpAheadPts = 5 * 90000;
++constexpr base::TimeDelta kPumpInterval = base::Milliseconds(8);
++
+ std::vector<std::map<std::string, std::string>> convertStringMapVector(const StringMapVector &stringMapVector)
+ {
+     std::vector<std::map<std::string, std::string>> videoTracks;
+@@ -165,6 +176,188 @@ static void VidPlayerTextureMailboxReadyCallback(
+   vid_player_listener->TextureMailboxReadyCallback(mbox);
+ }
+ 
++class WebMediaPlayerBrightsign::BvpStream
++    : public base::RefCountedDeleteOnSequence<WebMediaPlayerBrightsign::BvpStream> {
++ public:
++  BvpStream(BvpVideoStreamProxyWrapper* proxy,
++            scoped_refptr<base::SequencedTaskRunner> owning_task_runner)
++      : base::RefCountedDeleteOnSequence<BvpStream>(
++            std::move(owning_task_runner)),
++        proxy_(proxy) {}
++  BvpStream(const BvpStream&) = delete;
++  BvpStream& operator=(const BvpStream&) = delete;
++
++  void SubmitAudioConfig(BvpAudioCodec codec,
++                         uint8_t channels,
++                         uint32_t sample_rate) {
++    char* error_string = nullptr;
++    bvp_video_stream_proxy_submit_audio_config_no_except(
++        proxy_, codec, channels, sample_rate, &error_string);
++    if (error_string) {
++      LOG(ERROR) << "Error submitting audio config: " << error_string;
++      bvp_free_error_string(error_string);
++    }
++  }
++
++  void SubmitVideoConfig(BvpVideoCodec codec, uint16_t width, uint16_t height) {
++    char* error_string = nullptr;
++    bvp_video_stream_proxy_submit_video_config_no_except(
++        proxy_, codec, width, height, &error_string);
++    if (error_string) {
++      LOG(ERROR) << "Error submitting video config: " << error_string;
++      bvp_free_error_string(error_string);
++    }
++  }
++
++  void SubmitAudioAu(scoped_refptr<media::DecoderBuffer> buffer, uint64_t pts) {
++    char* error_string = nullptr;
++    bvp_video_stream_proxy_submit_audio_au_no_except(
++        proxy_, buffer->data(), buffer->data_size(), pts, &error_string);
++    if (error_string) {
++      VLOG(1) << "Error submitting audio AU: " << error_string;
++      bvp_free_error_string(error_string);
++    }
++  }
++
++  void SubmitVideoAu(scoped_refptr<media::DecoderBuffer> buffer, uint64_t pts) {
++    char* error_string = nullptr;
++    bvp_video_stream_proxy_submit_video_au_no_except(
++        proxy_, buffer->data(), buffer->data_size(), pts, &error_string);
++    if (error_string) {
++      VLOG(1) << "Error submitting video AU: " << error_string;
++      bvp_free_error_string(error_string);
++    }
++  }
++
++ private:
++  friend class base::RefCountedDeleteOnSequence<BvpStream>;
++  friend class base::DeleteHelper<BvpStream>;
++  ~BvpStream() { bvp_video_stream_proxy_destroy(proxy_); }
++
++  BvpVideoStreamProxyWrapper* const proxy_;
++};
++
++// Submits one MSE demuxer stream to the video player on its own sequence, so
++// that neither a busy main thread nor the other stream can hold it up.
++class WebMediaPlayerBrightsign::MsePump
++    : public base::RefCountedThreadSafe<WebMediaPlayerBrightsign::MsePump> {
++ public:
++  MsePump(WebMediaPlayerBrightsign* player, media::DemuxerStream::Type type)
++      : task_runner_(base::ThreadPool::CreateSequencedTaskRunner(
++            {base::MayBlock(), base::TaskPriority::USER_BLOCKING})),
++        type_(type),
++        player_(player) {}
++  MsePump(const MsePump&) = delete;
++  MsePump& operator=(const MsePump&) = delete;
++
++  void Start() {
++    task_runner_->PostTask(
++        FROM_HERE, base::BindOnce(&MsePump::Tick, base::WrapRefCounted(this)));
++  }
++
++  void Seek(uint64_t pts) {
++    task_runner_->PostTask(FROM_HERE, base::BindOnce(&MsePump::OnSeek,
++                                                     base::WrapRefCounted(this),
++                                                     pts));
++  }
++
++  // Waits only while the pump is using the player, never for a write to bs.
++  void Detach() {
++    base::AutoLock auto_lock(lock_);
++    player_ = nullptr;
++  }
++
++ private:
++  friend class base::RefCountedThreadSafe<MsePump>;
++  ~MsePump() = default;
++
++  void Tick() {
++    {
++      base::AutoLock auto_lock(lock_);
++      if (!player_)
++        return;
++      ReadIfNeeded();
++    }
++    task_runner_->PostDelayedTask(
++        FROM_HERE, base::BindOnce(&MsePump::Tick, base::WrapRefCounted(this)),
++        kPumpInterval);
++  }
++
++  void OnSeek(uint64_t pts) {
++    base::AutoLock auto_lock(lock_);
++    if (!player_)
++      return;
++    LastPts() = pts;
++    ReadIfNeeded();
++  }
++
++  uint64_t& LastPts() EXCLUSIVE_LOCKS_REQUIRED(lock_) {
++    return type_ == media::DemuxerStream::AUDIO ? player_->last_audio_pts_
++                                                : player_->last_video_pts_;
++  }
++
++  void ReadIfNeeded() EXCLUSIVE_LOCKS_REQUIRED(lock_) {
++    media::DemuxerStream* stream = type_ == media::DemuxerStream::AUDIO
++                                       ? player_->audio_stream_
++                                       : player_->video_stream_;
++    if (read_pending_ || !stream)
++      return;
++
++    {
++      base::AutoLock proxy_lock(player_->stream_proxy_lock_);
++      if (!player_->bvp_stream_)
++        return;
++    }
++
++    const uint64_t stc_time =
++        player_->vid_player_listener_proxy_->PositionPts();
++    if (stc_time + kPumpAheadPts <= LastPts()) {
++      VLOG(3) << "MSE pump stall " << media::DemuxerStream::GetTypeName(type_)
++              << ": " << stc_time / 90000.0 << "/" << LastPts() / 90000.0;
++      return;
++    }
++
++    read_pending_ = true;
++    stream->Read(1,
++                 base::BindOnce(&MsePump::OnRead, base::WrapRefCounted(this)));
++  }
++
++  void OnRead(media::DemuxerStream::Status status,
++              media::DemuxerStream::DecoderBufferVector buffers) {
++    const bool end_of_stream = status == media::DemuxerStream::kOk &&
++                               !buffers.empty() &&
++                               buffers[0]->end_of_stream();
++    base::OnceClosure submit;
++    {
++      base::AutoLock auto_lock(lock_);
++      if (!player_)
++        return;
++      read_pending_ = false;
++      submit = type_ == media::DemuxerStream::AUDIO
++                   ? player_->AudioReadCallback(status, std::move(buffers))
++                   : player_->VideoReadCallback(status, std::move(buffers));
++    }
++
++    if (submit) {
++      base::ScopedBlockingCall scoped_blocking_call(
++          FROM_HERE, base::BlockingType::MAY_BLOCK);
++      std::move(submit).Run();
++    }
++
++    if (end_of_stream || status == media::DemuxerStream::kError)
++      return;
++    base::AutoLock auto_lock(lock_);
++    if (player_)
++      ReadIfNeeded();
++  }
++
++  const scoped_refptr<base::SequencedTaskRunner> task_runner_;
++  const media::DemuxerStream::Type type_;
++  base::Lock lock_;
++  WebMediaPlayerBrightsign* player_ GUARDED_BY(lock_);
++  bool read_pending_ GUARDED_BY(lock_) = false;
++};
++
+ WebMediaPlayerBrightsign::WebMediaPlayerBrightsign(
+     blink::WebLocalFrame* frame,
+     blink::WebMediaPlayerClient* client,
+@@ -205,8 +398,7 @@ WebMediaPlayerBrightsign::WebMediaPlayerBrightsign(
+       vid_player_listener_proxy_(
+           new VidPlayerListenerProxy(weak_factory_.GetWeakPtr(), frame_)),
+       video_overlay_factory_(std::make_unique<media::VideoOverlayFactory>()),
+-      video_frame_provider_client_(nullptr),
+-      bvp_stream_proxy_(nullptr) {
++      video_frame_provider_client_(nullptr) {
+   vid_player_ = vid_player_create(
+       base::CommandLine::ForCurrentProcess()
+           ->GetSwitchValueASCII(switches::kVideoServerFactoryName)
+@@ -237,7 +429,7 @@ WebMediaPlayerBrightsign::~WebMediaPlayerBrightsign() {
+   VLOG(1) << __func__;
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
+   frame_ready_timer_.AbandonAndStop();
+-  pump_timer_.AbandonAndStop();
++  StopPump();
+ 
+   delegate_->PlayerGone(delegate_id_);
+   delegate_->RemoveObserver(delegate_id_);
+@@ -429,7 +621,7 @@ struct BvpVideoStreamProxyWrapper* WebMediaPlayerBrightsign::PlaybackRequested(c
+   // Store the configurations that we've sent
+   video_decoder_config_sent_ = video_decoder_config_;
+   audio_decoder_config_sent_ = audio_decoder_config_;
+-  bvp_stream_proxy_ = proxy;
++  bvp_stream_ = base::MakeRefCounted<BvpStream>(proxy, main_task_runner_);
+ 
+   return proxy;
+ }
+@@ -449,6 +641,8 @@ WebMediaPlayer::LoadTiming WebMediaPlayerBrightsign::Load(
+   StopInterpolating();
+   max_reported_time_ = 0.0;
+   latest_time_buffered_ = 0.0;
++  mse_data_buffered_ = false;
++  vid_player_listener_proxy_->SetPosition(std::chrono::microseconds(0));
+   playing_ = false;
+   ended_ = false;
+   seeking_ = false;
+@@ -456,7 +650,7 @@ WebMediaPlayer::LoadTiming WebMediaPlayerBrightsign::Load(
+   if(chunk_demuxer_)
+   {
+     VLOG(1) << "Destroy old ChunkDemuxer";
+-    pump_timer_.AbandonAndStop();
++    StopPump();
+ 
+     for (auto connection : bvp_connections_)
+     {
+@@ -480,11 +674,7 @@ WebMediaPlayer::LoadTiming WebMediaPlayerBrightsign::Load(
+     base::AutoLock auto_lock(stream_proxy_lock_);
+     video_decoder_config_sent_ = media::VideoDecoderConfig();
+     audio_decoder_config_sent_ = media::AudioDecoderConfig();
+-    if (bvp_stream_proxy_)
+-    {
+-      bvp_video_stream_proxy_destroy(bvp_stream_proxy_);
+-      bvp_stream_proxy_ = nullptr;
+-    }
++    bvp_stream_ = nullptr;
+   }
+ 
+   if (type == kLoadTypeMediaSource)
+@@ -614,8 +804,17 @@ void WebMediaPlayerBrightsign::Seek(double seconds) {
+   vid_player_seek(vid_player_, (uint64_t)(seconds * 1000000));
+ 
+   // Reset last PTS to seek position
+-  last_video_pts_ = (uint64_t)(seconds * 90000);
+-  last_audio_pts_ = (uint64_t)(seconds * 90000);
++  vid_player_listener_proxy_->SetPosition(
++      std::chrono::microseconds((int64_t)(seconds * 1000000)));
++  const uint64_t seek_pts = (uint64_t)(seconds * 90000);
++  if (audio_pump_)
++    audio_pump_->Seek(seek_pts);
++  else
++    last_audio_pts_ = seek_pts;
++  if (video_pump_)
++    video_pump_->Seek(seek_pts);
++  else
++    last_video_pts_ = seek_pts;
+ 
+   ended_ = false;
+   seeking_ = true;
+@@ -928,8 +1127,13 @@ void WebMediaPlayerBrightsign::OnDemuxInitialized(media::PipelineStatus status)
+           natural_size_ = gfx::Size(sz.width(), sz.height());
+         }
+ 
+-        base::AutoLock auto_lock(stream_proxy_lock_);
+-        UpdateVideoConfig(video_config);
++        base::OnceClosure submit;
++        {
++          base::AutoLock auto_lock(stream_proxy_lock_);
++          submit = UpdateVideoConfig(video_config);
++        }
++        if (submit)
++          std::move(submit).Run();
+         break;
+       }
+       case media::DemuxerStream::AUDIO:
+@@ -937,8 +1141,13 @@ void WebMediaPlayerBrightsign::OnDemuxInitialized(media::PipelineStatus status)
+         audio_stream_ = static_cast<media::ChunkDemuxerStream *>(stream);
+         media::AudioDecoderConfig audio_config = stream->audio_decoder_config();
+ 
+-        base::AutoLock auto_lock(stream_proxy_lock_);
+-        UpdateAudioConfig(audio_config);
++        base::OnceClosure submit;
++        {
++          base::AutoLock auto_lock(stream_proxy_lock_);
++          submit = UpdateAudioConfig(audio_config);
++        }
++        if (submit)
++          std::move(submit).Run();
+         break;
+       }
+     }
+@@ -976,6 +1185,7 @@ void WebMediaPlayerBrightsign::OnDemuxInitialized(media::PipelineStatus status)
+     SetReadyState(WebMediaPlayer::kReadyStateHaveMetadata);
+ 
+   demux_initialized_ = true;
++  StartPumpIfReady();
+ }
+ 
+ static const char statusNames[][16] =
+@@ -987,10 +1197,10 @@ static const char statusNames[][16] =
+   "Unknown"
+ };
+ 
+-void WebMediaPlayerBrightsign::UpdateAudioConfig(const media::AudioDecoderConfig &config)
++base::OnceClosure WebMediaPlayerBrightsign::UpdateAudioConfig(const media::AudioDecoderConfig &config)
+ {
+   audio_decoder_config_ = config;
+-  if(bvp_stream_proxy_)
++  if(bvp_stream_)
+   {
+     if(audio_decoder_config_sent_.AsHumanReadableString() != config.AsHumanReadableString())
+     {
+@@ -1009,23 +1219,18 @@ void WebMediaPlayerBrightsign::UpdateAudioConfig(const media::AudioDecoderConfig
+         case media::AudioCodec::kAC3: ac = BVP_AC3; break;
+         default: ac = BVP_AAC; break;
+       }
+-      char* error_string = nullptr;
+-      bvp_video_stream_proxy_submit_audio_config_no_except(bvp_stream_proxy_, ac,
+-                                                   audio_decoder_config_sent_.channels(),
+-                                                   audio_decoder_config_sent_.samples_per_second(),
+-                                                   &error_string);
+-      if (error_string) {
+-        LOG(ERROR) << "Error submitting audio config: " << error_string;
+-        bvp_free_error_string(error_string);
+-      }
++      return base::BindOnce(&BvpStream::SubmitAudioConfig, bvp_stream_, ac,
++                            audio_decoder_config_sent_.channels(),
++                            audio_decoder_config_sent_.samples_per_second());
+     }
+   }
++  return base::OnceClosure();
+ }
+ 
+-void WebMediaPlayerBrightsign::UpdateVideoConfig(const media::VideoDecoderConfig &config)
++base::OnceClosure WebMediaPlayerBrightsign::UpdateVideoConfig(const media::VideoDecoderConfig &config)
+ {
+   video_decoder_config_ = config;
+-  if(bvp_stream_proxy_)
++  if(bvp_stream_)
+   {
+     if(video_decoder_config_sent_.AsHumanReadableString() != config.AsHumanReadableString())
+     {
+@@ -1046,27 +1251,20 @@ void WebMediaPlayerBrightsign::UpdateVideoConfig(const media::VideoDecoderConfig
+         default: vc = BVP_H264; break;
+       }
+       gfx::Size sz = video_decoder_config_sent_.natural_size();
+-      char* error_string = nullptr;
+-      bvp_video_stream_proxy_submit_video_config_no_except(bvp_stream_proxy_, vc,
+-                                                   sz.width(),
+-                                                   sz.height(),
+-                                                   &error_string);
+-      if (error_string) {
+-        LOG(ERROR) << "Error submitting video config: " << error_string;
+-        bvp_free_error_string(error_string);
+-      }
++      return base::BindOnce(&BvpStream::SubmitVideoConfig, bvp_stream_, vc,
++                            sz.width(), sz.height());
+     }
+   }
++  return base::OnceClosure();
+ }
+ 
+-void WebMediaPlayerBrightsign::AudioReadCallback(media::DemuxerStream::Status status, media::DemuxerStream::DecoderBufferVector buffers)
++base::OnceClosure WebMediaPlayerBrightsign::AudioReadCallback(media::DemuxerStream::Status status, media::DemuxerStream::DecoderBufferVector buffers)
+ {
+   base::AutoLock auto_lock(stream_proxy_lock_);
+-  audio_stream_callback_received_ = true;
+ 
+   if(status == media::DemuxerStream::kConfigChanged)
+   {
+-    UpdateAudioConfig(audio_stream_->audio_decoder_config());
++    return UpdateAudioConfig(audio_stream_->audio_decoder_config());
+   }
+   else if(status == media::DemuxerStream::kAborted)
+   {
+@@ -1074,25 +1272,15 @@ void WebMediaPlayerBrightsign::AudioReadCallback(media::DemuxerStream::Status st
+   }
+   else if(status == media::DemuxerStream::kOk)
+   {
+-    if(bvp_stream_proxy_ && !buffers.empty())
++    if(bvp_stream_ && !buffers.empty())
+     {
+       // Process the first buffer from the vector (we only request one buffer at a time)
+-      const auto& buffer = buffers[0];
+-      const std::vector<uint8_t> au(buffer->data(), buffer->data() + buffer->data_size());
++      scoped_refptr<media::DecoderBuffer> buffer = std::move(buffers[0]);
+       // PTS is in terms of standard 90kHz clock, so convert from microseconds
+       last_audio_pts_ = (buffer->timestamp().InMicroseconds() * 9) / 100;
+-      char* error_string = nullptr;
+-      bvp_video_stream_proxy_submit_audio_au_no_except(bvp_stream_proxy_,
+-                                                        au.data(),
+-                                                        au.size(),
+-                                                        last_audio_pts_,
+-                                                        &error_string);
+-      if (error_string) {
+-        VLOG(1) << "Error submitting audio AU: " << error_string;
+-        bvp_free_error_string(error_string);
+-      }
+-
+       VLOG(4) << "Audio: " << statusNames[status] << " " << (float)last_audio_pts_/90000.0;
++      return base::BindOnce(&BvpStream::SubmitAudioAu, bvp_stream_,
++                            std::move(buffer), last_audio_pts_);
+     }
+     else
+     {
+@@ -1103,16 +1291,16 @@ void WebMediaPlayerBrightsign::AudioReadCallback(media::DemuxerStream::Status st
+   {
+     VLOG(1) << "Audio status: " << statusNames[status];
+   }
++  return base::OnceClosure();
+ }
+ 
+-void WebMediaPlayerBrightsign::VideoReadCallback(media::DemuxerStream::Status status, media::DemuxerStream::DecoderBufferVector buffers)
++base::OnceClosure WebMediaPlayerBrightsign::VideoReadCallback(media::DemuxerStream::Status status, media::DemuxerStream::DecoderBufferVector buffers)
+ {
+   base::AutoLock auto_lock(stream_proxy_lock_);
+-  video_stream_callback_received_ = true;
+ 
+   if(status == media::DemuxerStream::kConfigChanged)
+   {
+-    UpdateVideoConfig(video_stream_->video_decoder_config());
++    return UpdateVideoConfig(video_stream_->video_decoder_config());
+   }
+   else if(status == media::DemuxerStream::kAborted)
+   {
+@@ -1121,24 +1309,14 @@ void WebMediaPlayerBrightsign::VideoReadCallback(media::DemuxerStream::Status st
+   }
+   else if(status == media::DemuxerStream::kOk)
+   {
+-    if(bvp_stream_proxy_ && !buffers.empty())
++    if(bvp_stream_ && !buffers.empty())
+     {
+       // Process the first buffer from the vector (we only request one buffer at a time)
+-      const auto& buffer = buffers[0];
+-      const std::vector<uint8_t> au(buffer->data(), buffer->data() + buffer->data_size());
++      scoped_refptr<media::DecoderBuffer> buffer = std::move(buffers[0]);
+       last_video_pts_ = (buffer->timestamp().InMicroseconds() * 9) / 100;
+-      char* error_string = nullptr;
+-      bvp_video_stream_proxy_submit_video_au_no_except(bvp_stream_proxy_,
+-                                                        au.data(),
+-                                                        au.size(),
+-                                                        last_video_pts_,
+-                                                        &error_string);
+-      if (error_string) {
+-        VLOG(1) << "Error submitting video AU: " << error_string;
+-        bvp_free_error_string(error_string);
+-      }
+-
+       VLOG(4) << "Video: " << statusNames[status] << " " << (float)last_video_pts_/90000.0;
++      return base::BindOnce(&BvpStream::SubmitVideoAu, bvp_stream_,
++                            std::move(buffer), last_video_pts_);
+     }
+     else
+     {
+@@ -1149,6 +1327,7 @@ void WebMediaPlayerBrightsign::VideoReadCallback(media::DemuxerStream::Status st
+   {
+     VLOG(1) << "Video status: " << statusNames[status];
+   }
++  return base::OnceClosure();
+ }
+ 
+ void WebMediaPlayerBrightsign::OnBufferedTimeRangesChanged(const media::Ranges<base::TimeDelta>& ranges)
+@@ -1167,79 +1346,55 @@ void WebMediaPlayerBrightsign::OnBufferedTimeRangesChanged(const media::Ranges<b
+       latest_time_buffered_ = ranges.end(i).InSecondsF();
+   }
+ 
+-  if (!pump_timer_.IsRunning())
+-  {
+-    VLOG(1) << "Start PumpTimer\n";
+-    pump_timer_.SetTaskRunner(main_task_runner_);
+-    pump_timer_.Start(FROM_HERE, base::Microseconds(8000),
+-                           this,
+-                           &WebMediaPlayerBrightsign::PumpData);
+-  }
++  mse_data_buffered_ = true;
++  StartPumpIfReady();
+ }
+ 
+-void WebMediaPlayerBrightsign::PumpData()
++void WebMediaPlayerBrightsign::StartPumpIfReady()
+ {
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
++  if (mse_pump_started_ || !demux_initialized_ || !mse_data_buffered_)
++    return;
+ 
+-  if(demux_initialized_)
+-  {
+-    if(kReadyStateHaveEnoughData > highest_ready_state_)
+-    {
+-      SetReadyState(WebMediaPlayer::kReadyStateHaveEnoughData);
+-      SetNetworkState(WebMediaPlayer::kNetworkStateIdle);
+-    }
++  VLOG(1) << "Start MSE pump";
++  mse_pump_started_ = true;
++  if (audio_stream_) {
++    audio_pump_ =
++        base::MakeRefCounted<MsePump>(this, media::DemuxerStream::AUDIO);
++    audio_pump_->Start();
+   }
+-  else
+-  {
+-    VLOG(1) << __func__ << ": Demux not initialized yet\n";
+-    return;
++  if (video_stream_) {
++    video_pump_ =
++        base::MakeRefCounted<MsePump>(this, media::DemuxerStream::VIDEO);
++    video_pump_->Start();
+   }
++  main_task_runner_->PostTask(
++      FROM_HERE,
++      base::BindOnce(&WebMediaPlayerBrightsign::OnMsePumpStarted, weak_this_));
++}
+ 
+-  std::vector<media::DemuxerStream*> streams = demuxer_->GetAllStreams();
+-  uint64_t stc_time = (uint64_t)(current_time_ * 90000);
+-  for (auto* stream : streams)
++void WebMediaPlayerBrightsign::OnMsePumpStarted()
++{
++  DCHECK(main_task_runner_->BelongsToCurrentThread());
++  if (mse_pump_started_ && kReadyStateHaveEnoughData > highest_ready_state_)
+   {
+-    switch(stream->type())
+-    {
+-      case media::DemuxerStream::AUDIO:
+-      {
+-        if(audio_stream_callback_received_)
+-        {
+-          audio_stream_ = static_cast<media::ChunkDemuxerStream *>(stream);
+-          if((stc_time + 450000) > last_audio_pts_)
+-          {
+-            VLOG(1) << __func__ << ": Audio Read: " << (float)stc_time/90000.0 << "/" << (float)last_audio_pts_/90000.0;
+-            audio_stream_callback_received_ = false;
+-            audio_stream_->Read(1, BindToCurrentLoop(base::BindOnce(&WebMediaPlayerBrightsign::AudioReadCallback, weak_this_)));
+-          }
+-          else
+-            VLOG(1) << __func__ << ": AStall: " << (float)stc_time/90000.0 << "/" << (float)last_audio_pts_/90000.0;
+-        }
+-        break;
+-      }
+-
+-      case media::DemuxerStream::VIDEO:
+-      {
+-        if(video_stream_callback_received_)
+-        {
+-          video_stream_ = static_cast<media::ChunkDemuxerStream *>(stream);
+-          if((stc_time + 450000) > last_video_pts_)
+-          {
+-            VLOG(1) << __func__ << ": Video Read: " << (float)stc_time/90000.0 << "/" << (float)last_video_pts_/90000.0;
+-            video_stream_callback_received_ = false;
+-            video_stream_->Read(1, BindToCurrentLoop(base::BindOnce(&WebMediaPlayerBrightsign::VideoReadCallback, weak_this_)));
+-          }
+-          else
+-            VLOG(1) << __func__ << ": VStall: " << (float)stc_time/90000.0 << "/" << (float)last_video_pts_/90000.0;
+-        }
+-        break;
+-      }
++    SetReadyState(WebMediaPlayer::kReadyStateHaveEnoughData);
++    SetNetworkState(WebMediaPlayer::kNetworkStateIdle);
++  }
++}
+ 
+-      default:
+-        VLOG(1) << __func__ << ": unhandled data stream";
+-        break;
+-      }
++void WebMediaPlayerBrightsign::StopPump()
++{
++  DCHECK(main_task_runner_->BelongsToCurrentThread());
++  if (audio_pump_) {
++    audio_pump_->Detach();
++    audio_pump_.reset();
++  }
++  if (video_pump_) {
++    video_pump_->Detach();
++    video_pump_.reset();
+   }
++  mse_pump_started_ = false;
+ }
+ 
+ void WebMediaPlayerBrightsign::SetDuration(base::TimeDelta duration)
+diff --git a/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.h b/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.h
+index 8c1d6700922a2bf28021158cee6e6278fb15c941..130170641e76b2f95774dbc344aa632144b44ba0 100644
+--- a/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.h
++++ b/third_party/blink/renderer/platform/media/brightsign/web_media_player_brightsign.h
+@@ -228,18 +228,24 @@ class WebMediaPlayerBrightsign
+   void SetDuration(base::TimeDelta duration) override;
+   void OnDemuxerError(media::PipelineStatus error) override;
+ 
+-  void UpdateAudioConfig(const media::AudioDecoderConfig &config);
+-  void UpdateVideoConfig(const media::VideoDecoderConfig &config);
+-  void AudioReadCallback(media::DemuxerStream::Status status, media::DemuxerStream::DecoderBufferVector buffers);
+-  void VideoReadCallback(media::DemuxerStream::Status status, media::DemuxerStream::DecoderBufferVector buffers);
++  // These return the write to bs, to be run without holding any lock.
++  base::OnceClosure UpdateAudioConfig(const media::AudioDecoderConfig &config);
++  base::OnceClosure UpdateVideoConfig(const media::VideoDecoderConfig &config);
++  base::OnceClosure AudioReadCallback(media::DemuxerStream::Status status, media::DemuxerStream::DecoderBufferVector buffers);
++  base::OnceClosure VideoReadCallback(media::DemuxerStream::Status status, media::DemuxerStream::DecoderBufferVector buffers);
+   void StreamStopped(const std::string id);
+ 
+   struct BvpVideoStreamProxyWrapper* PlaybackRequested(const std::string &id, const std::string &url);
+   std::vector<struct BvpConnectionWrapper*> bvp_connections_;
+   static struct BvpVideoHandlerProxyWrapper* bvp_handler_proxy_;
+-  struct BvpVideoStreamProxyWrapper* bvp_stream_proxy_;
++  class BvpStream;
++  scoped_refptr<BvpStream> bvp_stream_;
+   base::Lock stream_proxy_lock_;
+-  void PumpData();
++
++  class MsePump;
++  void StartPumpIfReady();
++  void OnMsePumpStarted();
++  void StopPump();
+ 
+   media::AudioDecoderConfig audio_decoder_config_sent_;
+   media::AudioDecoderConfig audio_decoder_config_;
+@@ -301,9 +307,13 @@ class WebMediaPlayerBrightsign
+ 
+   base::Lock video_frame_provider_client_lock_;
+   base::RepeatingTimer frame_ready_timer_;
+-  base::RepeatingTimer pump_timer_;
+-  bool audio_stream_callback_received_ = true;
+-  bool video_stream_callback_received_ = true;
++
++  // While the pumps are running, the demuxer streams and the last PTS values
++  // are used only by the pumps.
++  scoped_refptr<MsePump> audio_pump_;
++  scoped_refptr<MsePump> video_pump_;
++  bool mse_pump_started_ = false;
++  bool mse_data_buffered_ = false;
+ 
+   // The compositor layer for displaying the video content when using composited
+   // playback
